@@ -1,5 +1,9 @@
 # Alphabet War — The Shattered Sky
 
+**[Play Alphabet War in your browser](https://krishna1687.github.io/new-xy-game/)**
+
+[![X-Man and Y-Man battling in the floating crystal arena](gameplay.jpg)](https://krishna1687.github.io/new-xy-game/)
+
 A dependency-free browser platform fighter. Control X-Man against Y-Man’s pursuing, energy-blasting AI across a floating crystal-rock arena. X-Man uses detailed, reference-guided raster artwork with eight separate combat and movement poses. The arena and Y-Man use original SVG artwork.
 
 ## Run
