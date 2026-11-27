@@ -19,21 +19,27 @@ The server listens on port 3000 on all interfaces. Override with `PORT=8080 npm 
 
 ## Play
 
-- Move: A / D or arrow keys
-- Double jump: Space, W, or Up (press twice; hold for a high jump, release for a short hop)
-- Drop through a platform: S / Down
-- Blade Slash: J (hold for successive strikes)
-- Cross Strike: K (ranged projectile)
-- Inferno Orbit: O (power II spinning fire slash, 3.2-second cooldown)
-- High Laser: U (0.32-second charge, piercing beam, four-second cooldown)
-- Nova Breaker: I (power III explosive projectile, 5.5-second cooldown)
-- X-Burst: L (requires 100% energy; hits charge it)
-- Phase Dash: Shift (brief invulnerability)
-- Blade Guard: hold F (blocks frontal damage; timed raises can parry)
-- Evasive Step: E (costs 20 stamina; move in your input direction or step backward)
-- Pause: Esc / P. Field manual: H / ?
+- A / D moves left / right.
+- W aims upward and modifies combinations. It never jumps.
+- Hold S to guard / block. A timed raise can parry.
+- K jumps. Press again airborne to double jump. Hold / release K for variable height.
+- S+K drops through raised platforms, with the main floor always solid.
+- L uses Flash Step.
+- Hold J for successive Blade Slashes at the existing cooldown.
+- U uses Cross Strike. W+U aims it upward.
+- I uses Nova Breaker.
+- S+J uses Inferno Orbit.
+- S+I uses High Laser.
+- W+I uses X-Burst, requiring 100% energy.
+- Fresh J+K presses within 70 ms use Crimson Overdrive, requiring and consuming 100% energy. It lasts 12 seconds of active simulation and boosts attack damage by 25%, with a crimson aura and status indicator.
+- O is reserved and unassigned.
+- Pause and help are available through on-screen buttons. Esc / P pause while arena controls have focus. H / ? opens help.
 
-Click the ability bar or use the touch controls on smaller screens. Use the field manual to select Normal or Relentless AI. Sound starts muted; enable it with the speaker button. Leaving the browser window pauses the game.
+Combination actions resolve before base actions in either key order with a 70 ms input buffer. Holding J and then jumping, or holding K and then slashing, retains the individual actions. A recognized transformation combination consumes both presses even when energy is insufficient. Special attacks activate once per fresh press. Guard releases for S+J and S+I, then resumes after recovery while S remains held. Pause, lost focus, and restart clear held and buffered inputs.
+
+Matches end through victory or defeat. Internal simulation time continues to drive physics, AI, cooldowns, animations, and Crimson Overdrive. Pause freezes the transformation duration. Defeat and restart clear it.
+
+Click the ability bar or use the touch controls on smaller screens. Dedicated touch buttons cover every combination action, including upward Cross Strike, drop, and Crimson Overdrive. Hold the touch Slash button for repeated attacks. Use the field manual to select Normal or Relentless AI. Sound starts muted; enable it with the speaker button. Leaving the browser window pauses the game.
 
 Movement uses a 120 Hz fixed simulation, smooth acceleration and braking, coyote time, and buffered jumps. Airborne afterimages freeze the exact movement pose and fade over 0.32 seconds. The laser fires in the direction you were facing when charging began and can cut through hostile blasts; opponents on other platforms can evade it.
 
@@ -41,7 +47,7 @@ Movement uses a 120 Hz fixed simulation, smooth acceleration and braking, coyote
 
 The battlefield spans 3,200 world units, with a continuous 3,040-unit main island and seven raised islands. A tracking camera smoothly pulls back when fighters separate and moves closer as they meet, keeping both fighters visible. The HUD remains fixed, and the small arena map shows each fighter’s position.
 
-Both fighters have stamina-based guarding and evasive steps. Guarding reduces frontal damage by 80%; raising guard just before contact allows a perfect parry. Back attacks bypass guard. Holding guard and blocking consume stamina, while releasing guard allows it to regenerate. Exhaustion breaks guard briefly. Evading costs 20 stamina and grants a short window of invulnerability. The AI guards and dodges when threatened rather than keeping its shield up permanently.
+Both fighters have stamina-based guarding. X-Man uses Flash Step and Y-Man retains evasive steps. Guarding reduces frontal damage by 80%; raising guard just before contact allows a perfect parry. Back attacks bypass guard. Holding guard and blocking consume stamina, while releasing guard allows it to regenerate. Exhaustion breaks guard briefly. Y-Man’s evasive step costs 20 stamina and grants a short window of invulnerability. The AI guards and dodges when threatened rather than keeping its shield up permanently.
 
 Y-Man also uses Verdant Crescent, a curved green projectile; Thorn Volley, a fan of three darts; and Spirit Flame, a ground eruption with a visible warning before it becomes active. These attacks follow the same power and clash rules as X-Man’s moves.
 
@@ -77,6 +83,7 @@ Run `npm test` for the combat and physics tests. Browser validation also covers 
 - `combat-effects.js`: animated fiery specials, heavy projectiles, cancellation and breakthrough effects
 - `enemy-effects.js`: jade flames, green crescents, guarding, parries, and evasion effects
 - `world.js` / `camera.js`: expanded platform layout and dynamic camera framing
+- `input.js`: buffered keyboard combinations, fresh presses, and shortcut filtering
 - `app.js`: HUD, menus, accessibility, touch controls
 - `fighter-sprites.js`: registered atlas frames, running/jump/attack animation, and pose transitions
 - `assets/`: reference-guided X-Man sprite atlas, vector arena and Y-Man, and bundled font

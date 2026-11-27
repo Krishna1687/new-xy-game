@@ -4,6 +4,7 @@ import { drawCombatSpecials, drawAttackProjectile, drawClashEffect } from './com
 import { drawEnemySpecials, drawEnemyProjectile, drawDefense, drawDefenseEffect } from './enemy-effects.js';
 import { WORLD_WIDTH, WORLD_HEIGHT, PLAYER_SPAWN, ENEMY_SPAWN, createPlatforms } from './world.js';
 import { ArenaCamera } from './camera.js';
+import { ArenaInput } from './input.js';
 
 const WIDTH = 1440;
 const HEIGHT = 780;
@@ -21,6 +22,7 @@ export class ArenaGame {
     this.sound = true;
     this.difficulty = 'normal';
     this.keys = new Set();
+    this.input = new ArenaInput(this, options.inputNow);
     this.clock = 0;
     this.last = performance.now();
     this.assets = {};
@@ -49,6 +51,8 @@ export class ArenaGame {
   }
 
   reset() {
+    this.neutralControls();
+    this.overdriveRemaining = 0;
     this.player = { ...defenseState(), ...PLAYER_SPAWN, vx: 0, vy: 0, hp: 100, dir: 1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, dashTime: 0, drop: 0, coyote: .1, jumpBuffer: 0, jumpHeld: false, poseTime: 0, stridePhase: 0, footTimer: 0, landing: 0 };
     this.enemy = { ...defenseState(), ...ENEMY_SPAWN, vx: 0, vy: 0, hp: 100, dir: -1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, shoot: 1.6, charge: 0, jumpTimer: 0, aiTime: 0, drop: 0, volley: 0, heavy: false, move: 'blast', guardTimer: 0, defenseReaction: 0 };
     this.energy = 40;
@@ -105,35 +109,59 @@ export class ArenaGame {
     if (changed && this.raf) this.render();
   }
 
-  handleKeyDown(event) {
-    if (/INPUT|SELECT|TEXTAREA/.test(event.target.tagName) || event.target.isContentEditable) return;
-    const code = event.code;
-    if (['Escape', 'KeyP'].includes(code)) {
-      if (event.repeat) return;
-      if (this.mode === 'playing') { event.preventDefault(); this.pause(); }
-      else if (this.mode === 'paused') { event.preventDefault(); this.resume(); }
-      return;
+  handleKeyDown(event) { this.input.keydown(event); }
+  handleKeyUp(event) { this.input.keyup(event); }
+
+  useAbility(type) {
+    if (this.mode !== 'playing') return false;
+    if (type === 'transform') return this.transform();
+    if (type === 'drop') return this.dropThrough();
+    if (type === 'dash') return this.dash();
+    if (type === 'orbit' || type === 'laser') {
+      this.guard(false);
+      this.guardRecovery = Math.max(this.guardRecovery, .07);
     }
-    if (this.mode !== 'playing') return;
-    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyJ', 'KeyK', 'KeyL', 'KeyU', 'KeyO', 'KeyI', 'KeyF', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(code)) event.preventDefault();
-    this.keys.add(code);
-    if (event.repeat) return;
-    if (['Space', 'KeyW', 'ArrowUp'].includes(code)) this.jump();
-    if (['KeyS', 'ArrowDown'].includes(code)) { this.player.drop = .22; this.player.coyote = 0; this.player.y += 6; this.player.grounded = false; }
-    if (code === 'KeyJ') this.attack('slash');
-    if (code === 'KeyK') this.attack('cross');
-    if (code === 'KeyL') this.attack('burst');
-    if (code === 'KeyU') this.attack('laser');
-    if (code === 'KeyO') this.attack('orbit');
-    if (code === 'KeyI') this.attack('nova');
-    if (code === 'KeyF') this.guard(true);
-    if (code === 'KeyE') this.evade();
-    if (code.startsWith('Shift')) this.dash();
+    const activated = this.attack(type === 'cross-up' ? 'cross' : type, type === 'cross-up' || this.keys.has('KeyW'));
+    if (activated && (type === 'orbit' || type === 'laser')) this.guardRecovery = this.player.actionTime;
+    return activated;
   }
-  handleKeyUp(event) {
-    this.keys.delete(event.code);
-    if (event.code === 'KeyF') this.guard(false);
-    if (['Space', 'KeyW', 'ArrowUp'].includes(event.code) && !['Space', 'KeyW', 'ArrowUp'].some(key => this.keys.has(key))) this.releaseJump();
+
+  dropThrough() {
+    const p = this.player;
+    const platform = this.platforms.find(platform => p.grounded && Math.abs(p.y - platform.y) < 4 && p.x > platform.x && p.x < platform.x + platform.w);
+    if (this.mode !== 'playing' || !platform || platform === this.platforms[0]) return false;
+    this.guard(false);
+    this.guardRecovery = .22;
+    p.drop = .22; p.coyote = 0; p.jumpBuffer = 0; p.jumpHeld = false;
+    p.y += 6; p.grounded = false;
+    return true;
+  }
+
+  transform() {
+    if (this.mode !== 'playing') return false;
+    if (this.overdriveRemaining > 0 || this.energy < 100) {
+      const message = this.overdriveRemaining > 0 ? 'CRIMSON OVERDRIVE ACTIVE' : 'CRIMSON OVERDRIVE NEEDS 100% ENERGY';
+      this.floaters.push({ x: this.player.x, y: this.player.y - 175, text: message, color: '#ff9baa', life: 1.5 });
+      this.options.onNotice?.(message);
+      return false;
+    }
+    this.energy = 0;
+    this.overdriveRemaining = 12;
+    this.sparks(this.player.x, this.player.y - 70, '#ff2947', 45, 320);
+    this.options.onNotice?.('CRIMSON OVERDRIVE · ATTACK DAMAGE +25%');
+    this.emit();
+    return true;
+  }
+
+  holdGuard(pressed) {
+    this.touchGuard = pressed;
+    this.syncGuard();
+  }
+
+  syncGuard() {
+    if (!(this.keys.has('KeyS') || this.touchGuard)) { this.guard(false); return; }
+    if (this.guardRecovery > 0 || this.player.actionTime > 0 || this.player.dashTime > 0 || this.laser) return;
+    this.guard(true);
   }
   move(direction, pressed) {
     const key = direction < 0 ? 'KeyA' : 'KeyD';
@@ -184,10 +212,15 @@ export class ArenaGame {
 
   neutralControls() {
     this.keys.clear();
+    this.input.clear();
+    this.touchGuard = false;
+    this.touchSlash = false;
+    this.guardRecovery = 0;
     for (const actor of [this.player, this.enemy]) {
       if (!actor) continue;
       actor.guarding = false;
       actor.jumpHeld = false;
+      actor.jumpBuffer = 0;
       actor.guardTime = 0;
       actor.guardTimer = 0;
     }
@@ -264,37 +297,38 @@ export class ArenaGame {
     return true;
   }
 
-  attack(type = 'slash') {
+  attack(type = 'slash', upward = false) {
     if (this.mode !== 'playing' || this.cooldowns[type] > 0 || this.laser || this.player.guarding || this.player.guardBroken > 0 || this.player.evadeTime > 0) return false;
     const p = this.player;
+    const damageMultiplier = this.overdriveRemaining > 0 ? 1.25 : 1;
     if (type === 'slash') {
       this.cooldowns.slash = .38;
       p.action = 'slash'; p.actionTime = .3;
       const visual = { type: 'slash', x: p.x + p.dir * 45, y: p.y - 68, dir: p.dir, life: .27, max: .27, color: '#ff394f' };
       this.effects.push(visual);
-      this.attackVolumes.push({ type: 'slash', owner: 'player', x: p.x + p.dir * 65, y: p.y - 65, radius: 92, dir: p.dir, strength: 1, damage: 17, life: .22, max: .22, follow: true, offset: 65, hit: false, visual });
+      this.attackVolumes.push({ type: 'slash', owner: 'player', x: p.x + p.dir * 65, y: p.y - 65, radius: 92, dir: p.dir, strength: 1, damage: 17 * damageMultiplier, life: .22, max: .22, follow: true, offset: 65, hit: false, visual });
       this.tone(530, 95, .12, 'sawtooth', .028);
     } else if (type === 'cross') {
       this.cooldowns.cross = 1.25;
       p.action = 'cross'; p.actionTime = .35;
-      this.projectiles.push({ x: p.x + p.dir * 45, y: p.y - 65, vx: p.dir * 950, vy: 0, life: 4, owner: 'player', kind: 'cross', radius: 26, damage: 13, strength: 1, projectile: true, rotation: 0 });
+      this.projectiles.push({ x: p.x + (upward ? 0 : p.dir * 45), y: p.y - 65, vx: upward ? 0 : p.dir * 950, vy: upward ? -950 : 0, life: 4, owner: 'player', kind: 'cross', radius: 26, damage: 13 * damageMultiplier, strength: 1, projectile: true, rotation: 0 });
       this.sparks(p.x + p.dir * 48, p.y - 64, '#ff5267', 9, 150);
       this.tone(620, 180, .2, 'triangle', .055);
     } else if (type === 'laser') {
       this.cooldowns.laser = 4;
       p.action = 'laser'; p.actionTime = .86;
-      this.laser = { type: 'laser', owner: 'player', shape: 'beam', length: WORLD_WIDTH, strength: 3, damage: 29, life: .82, phase: 'charging', elapsed: 0, dir: p.dir, x: p.x + p.dir * 55, y: p.y - 72, hit: false, particleTimer: 0 };
+      this.laser = { type: 'laser', owner: 'player', shape: 'beam', length: WORLD_WIDTH, strength: 3, damage: 29 * damageMultiplier, life: .82, phase: 'charging', elapsed: 0, dir: p.dir, x: p.x + p.dir * 55, y: p.y - 72, hit: false, particleTimer: 0 };
       this.effects.push({ type: 'charge-ring', x: p.x + p.dir * 55, y: p.y - 72, life: .32, max: .32, color: '#ff344e' });
       this.tone(170, 950, .32, 'sine', .045);
     } else if (type === 'orbit') {
       this.cooldowns.orbit = 3.2;
       p.action = 'orbit'; p.actionTime = .77;
-      this.specials.push({ type: 'orbit', owner: 'player', x: p.x, y: p.y - 70, dir: p.dir, elapsed: 0, phase: 'charging', life: .77, max: .77, radius: 180, strength: 2, damage: 26, cancelled: false, hit: false });
+      this.specials.push({ type: 'orbit', owner: 'player', x: p.x, y: p.y - 70, dir: p.dir, elapsed: 0, phase: 'charging', life: .77, max: .77, radius: 180, strength: 2, damage: 26 * damageMultiplier, cancelled: false, hit: false });
       this.tone(150, 600, .25, 'triangle', .04);
     } else if (type === 'nova') {
       this.cooldowns.nova = 5.5;
       p.action = 'nova'; p.actionTime = .6;
-      this.specials.push({ type: 'nova-charge', owner: 'player', x: p.x + p.dir * 48, y: p.y - 70, dir: p.dir, elapsed: 0, phase: 'charging', life: .25, max: .25, strength: 3, damage: 32 });
+      this.specials.push({ type: 'nova-charge', owner: 'player', x: p.x + p.dir * 48, y: p.y - 70, dir: p.dir, elapsed: 0, phase: 'charging', life: .25, max: .25, strength: 3, damage: 32 * damageMultiplier });
       this.tone(120, 700, .25, 'sine', .055);
     } else if (type === 'burst') {
       if (this.energy < 100) { this.floaters.push({ x: p.x, y: p.y - 150, text: 'CHARGE TO 100%', color: '#ecb6bc', life: .9 }); return false; }
@@ -303,7 +337,7 @@ export class ArenaGame {
       p.action = 'burst'; p.actionTime = .8; p.invincible = .9;
       const visual = { type: 'burst', x: p.x, y: p.y - 70, life: .9, max: .9, color: '#ff2947' };
       this.effects.push(visual);
-      this.attackVolumes.push({ type: 'burst', owner: 'player', x: p.x, y: p.y - 60, dir: p.dir, radius: 560, strength: 4, damage: 38, life: .55, max: .55, hit: false, visual });
+      this.attackVolumes.push({ type: 'burst', owner: 'player', x: p.x, y: p.y - 60, dir: p.dir, radius: 560, strength: 4, damage: 38 * damageMultiplier, life: .55, max: .55, hit: false, visual });
       this.shake = 18; this.flash = .24;
       this.sparks(p.x, p.y - 60, '#ff324f', 75, 600);
       this.tone(80, 500, .5, 'sawtooth', .07);
@@ -359,6 +393,7 @@ export class ArenaGame {
     if (this.endPending) return;
     this.endPending = true;
     this.mode = 'ended';
+    this.overdriveRemaining = 0;
     this.laser = null;
     this.attackVolumes = [];
     this.specials = [];
@@ -368,7 +403,7 @@ export class ArenaGame {
     loser.action = 'defeat';
     this.sparks(loser.x, loser.y - 60, winner === 'player' ? '#adff5f' : '#ff4a64', 65, 380);
     this.emit();
-    this.options.onEnd?.({ winner, victory: winner === 'player', time: this.time, bestCombo: this.bestCombo, playerHealth: this.player.hp, enemyHealth: this.enemy.hp });
+    this.options.onEnd?.({ winner, victory: winner === 'player', bestCombo: this.bestCombo, playerHealth: this.player.hp, enemyHealth: this.enemy.hp });
   }
 
   update(dt) {
@@ -385,6 +420,9 @@ export class ArenaGame {
     }
     if (this.mode !== 'playing') { if (this.mode === 'ready') this.camera.update(dt, this.player, this.enemy); return; }
     this.time += dt;
+    this.overdriveRemaining = Math.max(0, this.overdriveRemaining - dt);
+    this.guardRecovery = Math.max(0, this.guardRecovery - dt);
+    this.input.flush();
     this.updateDefense(this.player, dt);
     this.updateDefense(this.enemy, dt);
     this.energy = Math.min(100, this.energy + dt * 2.5);
@@ -398,8 +436,9 @@ export class ArenaGame {
     p.coyote = p.grounded ? .1 : Math.max(0, p.coyote - dt);
     p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
     p.landing = Math.max(0, p.landing - dt * 5);
-    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
-    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
+    if (this.keys.has('KeyS') || this.touchGuard) this.syncGuard();
+    const left = this.keys.has('KeyA');
+    const right = this.keys.has('KeyD');
     if (p.evadeTime > 0) {
       p.vx = p.evadeDir * 850;
     } else if (p.guardBroken > 0) {
@@ -412,7 +451,7 @@ export class ArenaGame {
       p.vx = lerp(p.vx, input * (p.guarding ? 105 : this.laser ? 100 : 385), 1 - Math.exp(-dt * response));
       if (Math.abs(p.vx) < 2 && !input) p.vx = 0;
       if (input && !this.laser) p.dir = input;
-      if (this.keys.has('KeyJ') && !this.laser && !p.guarding) this.attack('slash');
+      if ((this.input.slashHeld || this.touchSlash) && !this.laser && !p.guarding) this.attack('slash');
     }
     this.physics(p, dt);
     if (p.grounded && p.jumpBuffer > 0) this.consumeJump();
@@ -511,7 +550,7 @@ export class ArenaGame {
           this.tone(520, 120, .4, 'sawtooth', .035);
         }
       } else if (special.type === 'nova-charge' && special.life <= 0) {
-        this.projectiles.push({ kind: 'nova', owner: special.owner, x: special.x + special.dir * 20, y: special.y, vx: special.dir * 700, vy: 0, life: 3.8, max: 3.8, radius: 38, strength: 3, damage: 32, rotation: 0, dir: special.dir, projectile: true });
+        this.projectiles.push({ kind: 'nova', owner: special.owner, x: special.x + special.dir * 20, y: special.y, vx: special.dir * 700, vy: 0, life: 3.8, max: 3.8, radius: 38, strength: 3, damage: special.damage, rotation: 0, dir: special.dir, projectile: true });
         this.sparks(special.x, special.y, '#ffbb63', 18, 210);
         this.tone(620, 65, .28, 'sawtooth', .055);
       }
@@ -533,8 +572,9 @@ export class ArenaGame {
     actor.x = clamp(actor.x + actor.vx * dt, 22, WORLD_WIDTH - 22);
     actor.y += actor.vy * dt;
     actor.grounded = false;
-    if (actor.vy >= 0 && actor.drop <= 0) {
+    if (actor.vy >= 0) {
       for (const platform of [...this.platforms].sort((a, b) => a.y - b.y)) {
+        if (actor.drop > 0 && platform !== this.platforms[0]) continue;
         if (actor.x > platform.x + 8 && actor.x < platform.x + platform.w - 8 && previousY <= platform.y + 3 && actor.y >= platform.y) {
           const impact = actor.vy;
           actor.y = platform.y; actor.vy = 0; actor.grounded = true; actor.jumps = 0;
@@ -656,7 +696,7 @@ export class ArenaGame {
     const recentClash = this.lastClash && this.time - this.lastClash.time < 1.6 ? { ...this.lastClash } : null;
     const defense = { player: { guardBroken: this.player.guardBroken, evadeTime: this.player.evadeTime, parryFlash: this.player.parryFlash }, enemy: { guardBroken: this.enemy.guardBroken, evadeTime: this.enemy.evadeTime, parryFlash: this.enemy.parryFlash } };
     const enemyMove = this.enemy.guarding ? 'guard' : this.enemy.evadeTime > 0 ? 'evade' : this.enemy.move;
-    const state = { clash: recentClash, clashes: { cancels: this.clashCounts.cancel, breakthroughs: this.clashCounts.breakthrough }, playerHealth: Math.ceil(this.player.hp), enemyHealth: Math.ceil(this.enemy.hp), energy: Math.floor(this.energy), time: this.time, combo: this.combo, bestCombo: this.bestCombo, mode: this.mode, cooldowns: { ...this.cooldowns }, laser: this.laser ? { phase: this.laser.phase, elapsed: this.laser.elapsed, dir: this.laser.dir, hit: this.laser.hit } : null, playerStamina: this.player.stamina, enemyStamina: this.enemy.stamina, guardActive: this.player.guarding, enemyGuard: this.enemy.guarding, defense, camera: this.camera.getState(), world: { ...this.world }, positions: { player: { x: this.player.x, y: this.player.y }, enemy: { x: this.enemy.x, y: this.enemy.y } }, enemyMove };
+    const state = { clash: recentClash, clashes: { cancels: this.clashCounts.cancel, breakthroughs: this.clashCounts.breakthrough }, playerHealth: Math.ceil(this.player.hp), enemyHealth: Math.ceil(this.enemy.hp), energy: Math.floor(this.energy), overdriveActive: this.overdriveRemaining > 0, time: this.time, combo: this.combo, bestCombo: this.bestCombo, mode: this.mode, cooldowns: { ...this.cooldowns }, laser: this.laser ? { phase: this.laser.phase, elapsed: this.laser.elapsed, dir: this.laser.dir, hit: this.laser.hit } : null, playerStamina: this.player.stamina, enemyStamina: this.enemy.stamina, guardActive: this.player.guarding, enemyGuard: this.enemy.guarding, defense, camera: this.camera.getState(), world: { ...this.world }, positions: { player: { x: this.player.x, y: this.player.y }, enemy: { x: this.enemy.x, y: this.enemy.y } }, enemyMove };
     this.options.onUpdate?.(state);
     window.__arenaDebug = { ...state, player: { x: this.player.x, y: this.player.y, vx: this.player.vx, vy: this.player.vy, jumps: this.player.jumps, grounded: this.player.grounded, action: this.player.action, poseTime: this.player.poseTime, guarding: this.player.guarding, guardTime: this.player.guardTime, guardBroken: this.player.guardBroken, stamina: this.player.stamina, evadeTime: this.player.evadeTime, parryFlash: this.player.parryFlash }, enemy: { x: this.enemy.x, y: this.enemy.y, action: this.enemy.action, guarding: this.enemy.guarding, guardTime: this.enemy.guardTime, guardBroken: this.enemy.guardBroken, stamina: this.enemy.stamina, evadeTime: this.enemy.evadeTime, parryFlash: this.enemy.parryFlash }, projectiles: this.projectiles.length, attacks: combatAttacks(this, true).map(attack => ({ type: attack.kind || attack.type || 'projectile', owner: attack.owner, strength: attack.strength, damage: attack.damage, x: attack.x, y: attack.y, radius: attack.radius, phase: attack.phase, life: attack.life, hit: !!attack.hit })), clashCounts: { ...this.clashCounts }, enemyHeavy: this.enemy.heavy, ghosts: this.effects.filter(fx => fx.type === 'ghost').length };
   }
@@ -853,6 +893,11 @@ export class ArenaGame {
     if (!ghost) {
       c.globalAlpha = .4; c.fillStyle = '#030815'; c.beginPath(); c.ellipse(x, y + 4, 42, 8, 0, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
       this.glow(c, x, y - 54, 89, color, actor.action === 'burst' ? .4 : .08);
+      if (isPlayer && this.overdriveRemaining > 0) {
+        this.glow(c, x, y - 80, 145, '#ff173f', .35 + Math.sin(this.clock * 9) * .1);
+        c.strokeStyle = '#ff4869'; c.lineWidth = 3;
+        c.beginPath(); c.ellipse(x, y - 75, 78, 112, Math.sin(this.clock * 3) * .12, 0, Math.PI * 2); c.stroke();
+      }
     }
     c.translate(x, y + bob);
     const facing = ghost?.dir ?? actor.dir;

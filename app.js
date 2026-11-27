@@ -5,12 +5,11 @@ const canvas = $('game-canvas');
 const ready = $('ready-overlay');
 const overlay = $('match-overlay');
 const help = $('controls-dialog');
-let lastState = { mode: 'ready', energy: 40, time: 0 };
+let lastState = { mode: 'ready', energy: 40 };
 let sound = false;
 let helpWasPlaying = false;
 let toastTimer;
 let lastClashStamp = null;
-const timeLabel = (seconds) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
 
 const game = new ArenaGame(canvas, {
   onUpdate: updateHUD,
@@ -19,6 +18,7 @@ const game = new ArenaGame(canvas, {
     else overlay.hidden = true;
   },
   onEnd: showResult,
+  onNotice: toast,
 });
 game.setSound(false);
 
@@ -41,7 +41,6 @@ function updateHUD(state) {
   $('player-guard-status').textContent = playerDefense?.guardBroken > 0 ? 'BROKEN' : state.guardActive ? 'BLOCKING' : playerDefense?.evadeTime > 0 ? 'EVADING' : 'GUARD';
   $('enemy-guard-status').textContent = enemyDefense?.guardBroken > 0 ? 'BROKEN' : state.enemyGuard ? 'BLOCKING' : enemyDefense?.evadeTime > 0 ? 'EVADING' : 'GUARD';
   $('guard-description').textContent = playerDefense?.guardBroken > 0 ? 'Guard broken · recovering' : state.guardActive ? 'Guard raised · release to recover' : 'Hold to block · time a parry';
-  $('evade-description').textContent = state.cooldowns?.evade > 0 ? `Recovering · ${state.cooldowns.evade.toFixed(1)}s` : 'Reposition · 20 stamina';
   document.querySelectorAll('[data-guard]').forEach(button => {
     button.classList.toggle('guard-raised', !!state.guardActive);
     button.setAttribute('aria-pressed', String(!!state.guardActive));
@@ -63,16 +62,18 @@ function updateHUD(state) {
   $('enemy-move').textContent = state.enemyGuard ? 'BRANCH GUARD' : enemyDefense?.evadeTime > 0 ? 'EVASIVE STEP' : moves[state.enemyMove] || state.enemyMove || 'HUNTING';
   $('enemy-intent').classList.toggle('intent-defending', !!state.enemyGuard || enemyDefense?.evadeTime > 0);
   $('energy-value').textContent = Math.floor(state.energy);
-  $('battle-time').textContent = timeLabel(state.time);
   $('burst-charge').style.width = `${state.energy}%`;
   const burst = document.querySelector('[data-ability="burst"]');
   burst.classList.toggle('charged', state.energy >= 100);
   $('burst-description').textContent = state.energy >= 100 ? 'READY TO UNLEASH' : `Energy ${Math.floor(state.energy)}%`;
+  $('overdrive-status').textContent = state.overdriveActive ? 'CRIMSON OVERDRIVE · DAMAGE +25%' : '';
+  $('transform-description').textContent = state.overdriveActive ? 'ACTIVE · Damage +25%' : state.energy >= 100 ? 'READY TO TRANSFORM' : 'Requires 100% energy';
+  document.querySelector('[data-ability="transform"]').classList.toggle('charged', state.overdriveActive || state.energy >= 100);
   $('combo-display').textContent = state.combo >= 2 ? `${state.combo} HIT COMBO` : '';
   const labels = { ready: 'AWAITING CHALLENGER', playing: 'BATTLE IN PROGRESS', paused: 'BATTLE PAUSED', ended: 'BATTLE COMPLETE' };
   $('session-status').textContent = labels[state.mode] || '';
   $('pause-button').hidden = state.mode !== 'playing';
-  $('battle-hint').textContent = state.mode === 'ready' ? 'YOUR FIGHT. YOUR RULES.' : state.energy >= 100 ? 'X–BURST CHARGED · PRESS L' : 'STAY SHARP. STAY MOVING.';
+  $('battle-hint').textContent = state.mode === 'ready' ? 'YOUR FIGHT. YOUR RULES.' : state.energy >= 100 ? 'FULL ENERGY · W+I X–BURST / J+K OVERDRIVE' : 'STAY SHARP. STAY MOVING.';
   const max = { slash: .38, cross: 1.25, orbit: 3.2, laser: 4, nova: 5.5, dash: 1.45, evade: 2.2 };
   const laser = state.laser;
   $('laser-description').textContent = laser?.phase === 'charging' ? 'Charging…' : laser?.phase === 'firing' ? 'BEAM ACTIVE' : state.cooldowns?.laser > 0 ? `${state.cooldowns.laser.toFixed(1)}s cooldown` : 'Piercing beam';
@@ -129,7 +130,6 @@ function showResult(result) {
   $('match-description').textContent = result.victory ? 'Y-Man has fallen. The shattered sky belongs to you.' : 'Y-Man won this round. Come back with a sharper edge.';
   $('match-stats').hidden = false;
   $('match-stats').replaceChildren(...[
-    [timeLabel(result.time), 'BATTLE TIME'],
     [`${result.bestCombo} HIT`, 'BEST COMBO'],
     [String(Math.ceil(result.playerHealth)), 'HEALTH LEFT'],
   ].map(([value, label]) => {
@@ -216,40 +216,38 @@ function useAbility(type) {
     return;
   }
   if (type === 'burst' && lastState.energy < 100) toast('X-Burst needs 100% energy. Land attacks to charge it.');
-  if (type === 'evade') {
-    if (lastState.playerStamina < 20) toast('Evading needs 20 stamina. Release guard to recover.');
-    game.evade();
-  } else if (type === 'dash') game.dash();
-  else game.attack(type);
+  game.useAbility(type);
   canvas.focus({ preventScroll: true });
 }
 document.querySelectorAll('[data-ability]').forEach(button => button.addEventListener('click', () => useAbility(button.dataset.ability)));
-document.querySelectorAll('[data-touch-attack]').forEach(button => button.addEventListener('pointerdown', event => { event.preventDefault(); useAbility(button.dataset.touchAttack); }));
-document.querySelectorAll('[data-move]').forEach(button => {
-  const direction = button.dataset.move === 'left' ? -1 : 1;
-  button.addEventListener('pointerdown', event => { event.preventDefault(); button.setPointerCapture(event.pointerId); game.move(direction, true); });
-  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(name, () => game.move(direction, false));
-});
-$('touch-jump').addEventListener('pointerdown', event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); game.jump(); });
-for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) $('touch-jump').addEventListener(name, () => game.releaseJump());
-document.querySelectorAll('[data-guard]').forEach(button => {
+document.querySelectorAll('[data-touch-attack]').forEach(button => button.addEventListener('click', () => useAbility(button.dataset.touchAttack)));
+function bindHeldControl(button, press, release) {
   button.addEventListener('pointerdown', event => {
-    event.preventDefault();
-    button.setPointerCapture(event.pointerId);
-    if (lastState.mode === 'playing') game.guard(true);
-    else if (lastState.mode === 'ready') toast('Enter the arena to raise your guard.');
+    event.preventDefault(); button.setPointerCapture(event.pointerId); press();
   });
-  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(name, () => game.guard(false));
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) button.addEventListener(name, release);
   button.addEventListener('keydown', event => {
-    if (event.code === 'Space' || event.code === 'Enter') {
-      event.preventDefault(); event.stopPropagation();
-      if (!event.repeat) game.guard(true);
-    }
+    if (event.ctrlKey || event.metaKey || event.altKey || !['Space', 'Enter'].includes(event.code)) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!event.repeat) press();
   });
   button.addEventListener('keyup', event => {
-    if (event.code === 'Space' || event.code === 'Enter') { event.preventDefault(); event.stopPropagation(); game.guard(false); }
+    if (['Space', 'Enter'].includes(event.code)) { event.preventDefault(); event.stopPropagation(); release(); }
   });
-  button.addEventListener('blur', () => game.guard(false));
+}
+bindHeldControl($('touch-slash'), () => {
+  if (lastState.mode === 'playing') { game.touchSlash = true; game.useAbility('slash'); }
+}, () => { game.touchSlash = false; });
+document.querySelectorAll('[data-move]').forEach(button => {
+  const direction = button.dataset.move === 'left' ? -1 : 1;
+  bindHeldControl(button, () => { if (lastState.mode === 'playing') game.move(direction, true); }, () => game.move(direction, false));
+});
+bindHeldControl($('touch-jump'), () => game.jump(), () => game.releaseJump());
+document.querySelectorAll('[data-guard]').forEach(button => {
+  bindHeldControl(button, () => {
+    if (lastState.mode === 'playing') game.holdGuard(true);
+    else if (lastState.mode === 'ready') toast('Enter the arena to raise your guard.');
+  }, () => game.holdGuard(false));
 });
 // Capture modal keys before they reach the arena's global controls.
 document.addEventListener('keydown', event => {
@@ -258,7 +256,8 @@ document.addEventListener('keydown', event => {
     if (event.code !== 'Tab') event.stopPropagation();
     return;
   }
+  if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || event.target.closest('input, textarea, select, [contenteditable]')) return;
   if (event.code === 'Enter' && lastState.mode === 'ready' && event.target.tagName !== 'BUTTON') { event.preventDefault(); start(); }
-  if (event.code === 'KeyH' || (event.code === 'Slash' && event.shiftKey)) { event.preventDefault(); openHelp(); }
+  if (!event.repeat && !event.target.closest('button, a') && (event.code === 'KeyH' || (event.code === 'Slash' && event.shiftKey))) { event.preventDefault(); openHelp(); }
 }, true);
 document.addEventListener('visibilitychange', () => { if (document.hidden && lastState.mode === 'playing') game.pause(); });
