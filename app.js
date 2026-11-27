@@ -66,6 +66,7 @@ function updateHUD(state) {
   const burst = document.querySelector('[data-ability="burst"]');
   burst.classList.toggle('charged', state.energy >= 100);
   $('burst-description').textContent = state.energy >= 100 ? 'READY TO UNLEASH' : `Energy ${Math.floor(state.energy)}%`;
+  $('slash-description').textContent = state.overdriveActive ? 'Three-strike chain blade' : 'Close-range combo';
   $('overdrive-status').textContent = state.overdriveActive ? 'CRIMSON OVERDRIVE · DAMAGE +25%' : '';
   $('transform-description').textContent = state.overdriveActive ? 'ACTIVE · Damage +25%' : state.energy >= 100 ? 'READY TO TRANSFORM' : 'Requires 100% energy';
   document.querySelector('[data-ability="transform"]').classList.toggle('charged', state.overdriveActive || state.energy >= 100);

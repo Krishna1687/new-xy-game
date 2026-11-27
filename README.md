@@ -25,7 +25,7 @@ The server listens on port 3000 on all interfaces. Override with `PORT=8080 npm 
 - K jumps. Press again airborne to double jump. Hold / release K for variable height.
 - S+K drops through raised platforms, with the main floor always solid.
 - L uses Flash Step.
-- Hold J for successive Blade Slashes at the existing cooldown.
+- Hold J for successive Blade Slashes at the existing cooldown. During Crimson Overdrive, these cycle through three physical chain-blade strikes. Airborne slashes use the supplied aerial poses.
 - U uses Cross Strike. W+U aims it upward.
 - I uses Nova Breaker.
 - S+J uses Inferno Orbit.
@@ -85,8 +85,21 @@ Run `npm test` for the combat and physics tests. Browser validation also covers 
 - `world.js` / `camera.js`: expanded platform layout and dynamic camera framing
 - `input.js`: buffered keyboard combinations, fresh presses, and shortcut filtering
 - `app.js`: HUD, menus, accessibility, touch controls
+- `overdrive-sprites.js` / `overdrive-frames.js`: state-driven Overdrive clips, per-frame durations, source rectangles, scale, and body/foot registration
 - `fighter-sprites.js`: registered atlas frames, running/jump/attack animation, and pose transitions
 - `assets/`: reference-guided X-Man sprite atlas, vector arena and Y-Man, and bundled font
 - `scripts/`: small Node.js development server and static build
 
 The X-Man atlas was generated from the supplied character reference, with individual idle, running, rising, falling, slash, and laser poses. It is bundled locally and requires no image service at runtime. The earlier vector X-Man remains as a loading fallback.
+
+## Crimson Overdrive artwork
+
+The supplied draft sheets were inspected at their actual dimensions. The transformation and both combat versions were 1448 × 1086, with 4 × 3 and 4 × 4 layouts respectively. The movement sheet was 1536 × 1024 with 6 × 4 poses. The sparser combat version was selected because its extended weapons have more clearance. Transformation and movement backgrounds were cleaned with the built-in image editor using a background-extraction prompt that preserved black armor, red capes, fine chains, blade edges, pose order, and intentional translucent energy. No color-key removal was used.
+
+The exported transparent PNGs are bundled in `assets/xman-transform.png` (2048 × 1536), `assets/xman-overdrive-combat.png` (1536 × 1536), and `assets/xman-overdrive-movement.png` (2304 × 1536). Transformation poses occupy padded 512-pixel cells. Combat and movement use 384-pixel cells. Every cell border has verified zero alpha. Dark armor and partial-alpha details are tested. Source crop coordinates and individually inspected body/foot anchors are recorded in `overdrive-frames.js`. Combat and locomotion use a fixed body scale. Reversion poses have individual body-size corrections to compensate for the progressively smaller figures in the draft. Larger transformation references use a separate fixed scale, independent of extended weapons. Physics bodies do not use image dimensions.
+
+The first eight transformation poses play over 0.96 seconds while the existing 12-second form duration runs. Gameplay actions can interrupt this visual sequence. Successive ground slashes cycle the first two combat rows, with one damage application per strike during the 0.08–0.22-second contact window. Damage, reach, cooldown, clash strength, guard, parry, stamina, and invulnerability values are retained. The third combat row drives Orbit, and the last row drives aerial slashes and guard. Movement, double jump, landing, Flash Step, hurt, defeat, and the six reversion stages use the movement sheet. Flash Step uses its baked trail, while other airborne afterimages snapshot their selected sprite and remain visual-only.
+
+The source art remains a draft. Generated cleanup can leave faint edge fringe and small silhouette differences between sheets. The reversion poses retain crimson armor, so the last 0.15 seconds blend into the established normal-form sprite. A neighboring cape fragment in the transformation jump reference was excluded spatially. This reference is retained in the atlas, while gameplay jumping uses the movement sheet. Missing or failed image loads fall back to the existing normal artwork. Original normal assets are retained. No runtime image service is required.
+
+Run `npm test` for combat, input, lifecycle, frame selection, contact-window, ghost, fallback, and exported-alpha checks. Run `npm run build` for the production static bundle.

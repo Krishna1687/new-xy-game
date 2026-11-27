@@ -5,6 +5,7 @@ import { drawEnemySpecials, drawEnemyProjectile, drawDefense, drawDefenseEffect 
 import { WORLD_WIDTH, WORLD_HEIGHT, PLAYER_SPAWN, ENEMY_SPAWN, createPlatforms } from './world.js';
 import { ArenaCamera } from './camera.js';
 import { ArenaInput } from './input.js';
+import { overdriveFrame, drawOverdrive, TRANSFORM_DURATION, REVERT_DURATION, CHAIN_CONTACT } from './overdrive-sprites.js';
 
 const WIDTH = 1440;
 const HEIGHT = 780;
@@ -31,6 +32,11 @@ export class ArenaGame {
       img.src = `./assets/${name}.${name === 'x-man-atlas' ? 'png' : 'svg'}`;
       img.onload = () => { this.assets[name] = img; };
     }
+    for (const name of ['xman-transform', 'xman-overdrive-combat', 'xman-overdrive-movement']) {
+      const img = new Image();
+      img.onload = () => { this.assets[name] = img; };
+      img.src = `./assets/${name}.png`;
+    }
     this.world = { width: WORLD_WIDTH, height: WORLD_HEIGHT };
     this.platforms = createPlatforms();
     this.camera = new ArenaCamera();
@@ -54,6 +60,7 @@ export class ArenaGame {
     this.neutralControls();
     this.overdriveRemaining = 0;
     this.player = { ...defenseState(), ...PLAYER_SPAWN, vx: 0, vy: 0, hp: 100, dir: 1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, dashTime: 0, drop: 0, coyote: .1, jumpBuffer: 0, jumpHeld: false, poseTime: 0, stridePhase: 0, footTimer: 0, landing: 0 };
+    Object.assign(this.player, { overdrive: false, formPhase: null, formTime: 0, slashCombo: 0, lastSlashTime: -Infinity, slashAirborne: false, jumpElapsed: 0, idleTime: 0 });
     this.enemy = { ...defenseState(), ...ENEMY_SPAWN, vx: 0, vy: 0, hp: 100, dir: -1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, shoot: 1.6, charge: 0, jumpTimer: 0, aiTime: 0, drop: 0, volley: 0, heavy: false, move: 'blast', guardTimer: 0, defenseReaction: 0 };
     this.energy = 40;
     this.time = 0;
@@ -147,6 +154,8 @@ export class ArenaGame {
     }
     this.energy = 0;
     this.overdriveRemaining = 12;
+    Object.assign(this.player, { overdrive: true, formPhase: 'transform', formTime: 0 });
+    if (!this.player.grounded || this.player.guarding || this.player.actionTime > 0 || this.player.dashTime > 0 || Math.abs(this.player.vx) > 70) this.player.formPhase = null;
     this.sparks(this.player.x, this.player.y - 70, '#ff2947', 45, 320);
     this.options.onNotice?.('CRIMSON OVERDRIVE · ATTACK DAMAGE +25%');
     this.emit();
@@ -187,6 +196,8 @@ export class ArenaGame {
     p.coyote = 0;
     p.jumpBuffer = 0;
     p.action = 'jump';
+    p.formPhase = null;
+    p.jumpElapsed = 0;
     p.actionTime = 0;
     p.landing = 0;
     this.ghostTimer = .04;
@@ -203,6 +214,9 @@ export class ArenaGame {
     if (this.mode !== 'playing' || this.cooldowns.dash > 0 || this.laser || this.player.guardBroken > 0 || this.player.evadeTime > 0) return false;
     this.guard(false);
     this.player.dashTime = .17;
+    this.player.formPhase = null;
+    // The middle transformed Flash Step frame already includes a ghost trail.
+    if (this.player.overdrive) this.effects = this.effects.filter(effect => effect.type !== 'ghost');
     this.player.invincible = .22;
     this.player.vy *= .1;
     this.cooldowns.dash = 1.45;
@@ -238,6 +252,7 @@ export class ArenaGame {
     }
     if (this.mode !== 'playing' || actor.guarding || actor.guardBroken > 0 || actor.guardCooldown > 0 || actor.evadeTime > 0 || actor.stamina < 10 || (actor === this.player && this.laser)) return false;
     actor.guarding = true;
+    if (actor === this.player) actor.formPhase = null;
     actor.guardTime = 0;
     actor.action = 'guard';
     actor.actionTime = 0;
@@ -304,9 +319,21 @@ export class ArenaGame {
     if (type === 'slash') {
       this.cooldowns.slash = .38;
       p.action = 'slash'; p.actionTime = .3;
+      p.slashAirborne = !p.grounded;
+      p.slashCombo = this.time - p.lastSlashTime < .85 ? (p.slashCombo + 1) % 3 : 0;
+      p.lastSlashTime = this.time;
       const visual = { type: 'slash', x: p.x + p.dir * 45, y: p.y - 68, dir: p.dir, life: .27, max: .27, color: '#ff394f' };
-      this.effects.push(visual);
-      this.attackVolumes.push({ type: 'slash', owner: 'player', x: p.x + p.dir * 65, y: p.y - 65, radius: 92, dir: p.dir, strength: 1, damage: 17 * damageMultiplier, life: .22, max: .22, follow: true, offset: 65, hit: false, visual });
+      if (!p.overdrive) this.effects.push(visual);
+      this.attackVolumes.push({
+        type: 'slash', owner: 'player',
+        x: p.x + p.dir * 65, y: p.y - 65, radius: 92, dir: p.dir,
+        strength: 1, damage: 17 * damageMultiplier,
+        life: CHAIN_CONTACT.end, max: CHAIN_CONTACT.end,
+        follow: true, offset: 65, hit: false,
+        visual: p.overdrive ? null : visual,
+        phase: p.overdrive ? 'charging' : 'active',
+        windup: p.overdrive ? CHAIN_CONTACT.start : 0,
+      });
       this.tone(530, 95, .12, 'sawtooth', .028);
     } else if (type === 'cross') {
       this.cooldowns.cross = 1.25;
@@ -342,6 +369,7 @@ export class ArenaGame {
       this.sparks(p.x, p.y - 60, '#ff324f', 75, 600);
       this.tone(80, 500, .5, 'sawtooth', .07);
     } else return false;
+    p.formPhase = null;
     this.emit();
     return true;
   }
@@ -371,6 +399,7 @@ export class ArenaGame {
       }
     }
     target.hp = Math.max(0, target.hp - damage);
+    if (isPlayer) target.formPhase = null;
     target.invincible = outcome === 'blocked' ? .08 : isPlayer ? .62 : .22;
     target.vx = direction * (outcome === 'blocked' ? 55 : type === 'burst' ? 520 : 230);
     if (outcome !== 'blocked') {
@@ -393,6 +422,8 @@ export class ArenaGame {
     if (this.endPending) return;
     this.endPending = true;
     this.mode = 'ended';
+    const transformedDefeat = winner === 'enemy' && this.player.overdrive;
+    Object.assign(this.player, { overdrive: false, formPhase: transformedDefeat ? 'defeat' : null, formTime: 0, defeatStarted: this.clock });
     this.overdriveRemaining = 0;
     this.laser = null;
     this.attackVolumes = [];
@@ -420,7 +451,18 @@ export class ArenaGame {
     }
     if (this.mode !== 'playing') { if (this.mode === 'ready') this.camera.update(dt, this.player, this.enemy); return; }
     this.time += dt;
+    const wasOverdrive = this.overdriveRemaining > 0;
     this.overdriveRemaining = Math.max(0, this.overdriveRemaining - dt);
+    this.player.overdrive = this.overdriveRemaining > 0;
+    this.player.formTime += dt;
+    this.player.jumpElapsed += dt;
+    this.player.idleTime += dt;
+    if (wasOverdrive && !this.player.overdrive) {
+      this.player.formPhase = 'revert';
+      this.player.formTime = 0;
+    }
+    if ((this.player.formPhase === 'transform' && this.player.formTime >= TRANSFORM_DURATION) ||
+        (this.player.formPhase === 'revert' && this.player.formTime >= REVERT_DURATION)) this.player.formPhase = null;
     this.guardRecovery = Math.max(0, this.guardRecovery - dt);
     this.input.flush();
     this.updateDefense(this.player, dt);
@@ -447,6 +489,7 @@ export class ArenaGame {
       p.dashTime -= dt; p.vx = p.dir * 1080; p.vy = 0;
     } else {
       const input = Number(right) - Number(left);
+      if (input) p.formPhase = null;
       const response = input ? (p.grounded ? 19 : 11) : (p.grounded ? 22 : 3.5);
       p.vx = lerp(p.vx, input * (p.guarding ? 105 : this.laser ? 100 : 385), 1 - Math.exp(-dt * response));
       if (Math.abs(p.vx) < 2 && !input) p.vx = 0;
@@ -455,11 +498,12 @@ export class ArenaGame {
     }
     this.physics(p, dt);
     if (p.grounded && p.jumpBuffer > 0) this.consumeJump();
-    if ((!p.grounded && Math.hypot(p.vx, p.vy) > 60) || p.dashTime > 0) {
+    const hasBakedTrail = p.overdrive && p.dashTime > 0;
+    if (!hasBakedTrail && ((!p.grounded && Math.hypot(p.vx, p.vy) > 60) || p.dashTime > 0)) {
       this.ghostTimer += dt;
       if (this.ghostTimer >= .04) {
         this.ghostTimer %= .04;
-        this.effects.push({ type: 'ghost', x: p.x, y: p.y, dir: p.dir, action: p.action, actionTime: p.actionTime, vx: p.vx, vy: p.vy, grounded: p.grounded, poseTime: p.poseTime, phase: p.stridePhase, stridePhase: p.stridePhase, life: .32, max: .32 });
+        this.effects.push({ type: 'ghost', x: p.x, y: p.y, dir: p.dir, action: p.action, actionTime: p.actionTime, vx: p.vx, vy: p.vy, grounded: p.grounded, poseTime: p.poseTime, phase: p.stridePhase, stridePhase: p.stridePhase, spriteFrame: overdriveFrame(p, this.clock), life: .32, max: .32 });
       }
     } else this.ghostTimer = 0;
     if (p.grounded && Math.abs(p.vx) > 85) {
@@ -472,6 +516,10 @@ export class ArenaGame {
     for (const volume of this.attackVolumes) {
       volume.previousX = volume.x; volume.previousY = volume.y;
       volume.life -= dt;
+      if (volume.windup > 0) {
+        volume.windup = Math.max(0, volume.windup - dt);
+        if (volume.windup <= 1e-8) volume.phase = 'active';
+      }
       if (volume.follow) {
         const owner = volume.owner === 'player' ? this.player : this.enemy;
         volume.x = owner.x + volume.dir * volume.offset; volume.y = owner.y - 65;
@@ -885,10 +933,12 @@ export class ArenaGame {
   drawFighter(c, actor, isPlayer, ghost) {
     const x = ghost?.x ?? actor.x, y = ghost?.y ?? actor.y;
     const pose = ghost ? { ...actor, ...ghost } : actor;
+    const selected = isPlayer ? (ghost ? ghost.spriteFrame : overdriveFrame(pose, this.clock)) : null;
+    const useOverdrive = selected && this.assets[selected.sheet];
     const color = isPlayer ? '#ff354f' : '#9cff53';
     const running = pose.action === 'run';
     const useAtlas = isPlayer && this.assets['x-man-atlas'];
-    const bob = pose.grounded ? Math.sin((ghost?.poseTime ?? this.clock) * (running ? 19 : 3)) * (running ? 1.5 : .7) : 0;
+    const bob = !useOverdrive && pose.grounded ? Math.sin((ghost?.poseTime ?? this.clock) * (running ? 19 : 3)) * (running ? 1.5 : .7) : 0;
     c.save();
     if (!ghost) {
       c.globalAlpha = .4; c.fillStyle = '#030815'; c.beginPath(); c.ellipse(x, y + 4, 42, 8, 0, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
@@ -902,14 +952,26 @@ export class ArenaGame {
     c.translate(x, y + bob);
     const facing = ghost?.dir ?? actor.dir;
     c.scale(facing, 1);
-    if (pose.action === 'defeat') { c.translate(10, -15); c.rotate(1.2); c.globalAlpha = .6; }
+    if (pose.action === 'defeat' && !useOverdrive) { c.translate(10, -15); c.rotate(1.2); c.globalAlpha = .6; }
     if (running && !useAtlas) c.rotate(.09);
-    if (pose.action === 'slash') c.rotate(Math.sin(pose.actionTime * 20) * .075);
-    if (pose.action === 'hurt') c.rotate(-.1);
+    if (pose.action === 'slash' && !useOverdrive) c.rotate(Math.sin(pose.actionTime * 20) * .075);
+    if (pose.action === 'hurt' && !useOverdrive) c.rotate(-.1);
     if (ghost && !useAtlas) c.globalAlpha = ghost.life / ghost.max * .3;
     else if (!ghost && actor.invincible > 0 && actor.action !== 'burst') c.globalAlpha = .55 + Math.sin(this.clock * 60) * .25;
     const img = this.assets[isPlayer ? 'x-man' : 'y-man'];
-    if (useAtlas) {
+    if (useOverdrive) {
+      const blend = !ghost && pose.formPhase === 'revert' ? clamp((pose.formTime - .45) / .15, 0, 1) : 0;
+      c.save();
+      c.globalAlpha *= 1 - blend;
+      drawOverdrive(c, this.assets, selected, ghost);
+      c.restore();
+      if (blend > 0 && useAtlas) {
+        c.save();
+        c.globalAlpha *= blend;
+        drawXMan(c, this.assets['x-man-atlas'], actor, this.clock);
+        c.restore();
+      }
+    } else if (useAtlas) {
       drawXMan(c, this.assets['x-man-atlas'], actor, this.clock, ghost);
     } else if (img) {
       c.shadowColor = color; c.shadowBlur = actor.action === 'burst' ? 26 : 9;
