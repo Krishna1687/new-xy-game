@@ -163,12 +163,12 @@ test('browser shortcuts and interactive controls retain default keyboard behavio
 test('Crimson Overdrive boosts every player attack by exactly 25%, expires, freezes on pause and resets', () => fixture(({ game, advance }) => {
   game.energy = 100; assert.equal(game.transform(), true);
   for (const [type, damage] of [['slash', 17], ['cross', 13], ['laser', 29], ['orbit', 26], ['nova', 32], ['burst', 38]]) {
-    game.laser = null; game.player.guarding = false; game.energy = 100;
+    game.laser = null; game.player.guarding = false; game.energy = 100;game.player.actionTime=0;
     assert.equal(game.attack(type), true);
-    const attack = type === 'laser' ? game.laser : type === 'cross' ? game.projectiles.at(-1) : ['orbit', 'nova'].includes(type) ? game.specials.at(-1) : game.attackVolumes.at(-1);
+    const attack = type === 'laser' ? game.laser : type === 'cross' ? game.projectiles.at(-1) : type==='burst'?game.finalXCast:game.attackVolumes.at(-1);
     assert.equal(attack.damage, damage * 1.25, type);
   }
-  game.laser = null; game.specials = []; game.attackVolumes = []; game.projectiles = [];
+  game.laser = null; game.specials = []; game.attackVolumes = []; game.projectiles = [];game.finalXCast=null;
   advance(2000); const remaining = game.overdriveRemaining;
   game.pause(); advance(3000); assert.equal(game.overdriveRemaining, remaining);
   game.resume(); advance(10050); assert.equal(game.overdriveRemaining, 0);

@@ -1,3 +1,21 @@
+import {runStamp,scopeFor,selectAttempt,forkReplay,returnToCampaign,completedAttempt,checkpointArea,currentRunSource} from './attempt-state.js';
+import {HUNT_WIDTH,HUNT_HEIGHT,huntMode,createHuntPlatforms,createHunt,updateNightfang,updateHuntWolf,hurtNightfang,hurtHuntWolf,parryNightfang,advanceHunt,huntSummary,updateNightfangWave} from './nightfang.js';
+import {drawNightfang,drawHuntAttack,drawHuntWorld} from './nightfang-sprites.js';
+import {createLeaf,updateLeaf,hurtLeaf,leafCommitted} from './leaf-spirit.js';
+import {drawLeaf} from './leaf-spirit-sprites.js';
+import { OVERDRIVE_TUNING, resetOverdriveCombat, tryOverdriveAttack, updateOverdriveCombat, grantCounterCharge, commitLaserCounter, interruptFinalX, counterStagger } from './overdrive-combat.js';
+import { drawOverdriveAttack, drawFinalXWarning } from './overdrive-effects.js';
+import { createTitan, updateTitan, hurtTitan, updateTitanHazards, TITAN_TUNING } from './titan.js';
+import { CANOPY_WIDTH, CANOPY_HEIGHT, CANOPY_ENTRANCE, CANOPY_BOSS_CHECKPOINT, TITAN_ID, createCanopyPlatforms, createCanopy, advanceCanopy, canopySummary, canopyEntry } from './canopy.js';
+import { drawTitan, drawTitanProjectile, drawTitanEffect, drawTitanHazards, drawCanopyPlatform, drawCanopyScenery } from './canopy-sprites.js';
+import { createGolem, updateGolem, hurtGolem, GOLEM_TUNING, GOLEM_ID, SANCTUARY_WIDTH, SANCTUARY_HEIGHT, SANCTUARY_CHECKPOINT, createSanctuaryPlatforms, advanceSanctuary, sanctuarySummary, drawSanctuary, waveOnTerrain } from './golem.js';
+import { drawGolem, drawGolemProjectile, drawGolemEffect } from './golem-sprites.js';
+import { createFlame, updateFlame, hurtFlame, flameCommitted } from './flame-sprite.js';
+import { drawFlame, drawEmber } from './flame-sprites.js';
+import { SHRINE_WIDTH, SHRINE_HEIGHT, SHRINE_CHECKPOINT, createShrinePlatforms, createShrine, advanceShrine, shrineSummary, shrineEntry, drawShrine } from './shrine.js';
+import { rosterEntry, captureLevelActors, levelSummary, updatePortal, isSkyArea, initializeLevelRoster } from './level-roster.js';
+import { CREATURE_TUNING, movementSlow, freshStatuses, applyStatus, breakWeb, clearHostileEffects, updateStatuses, updateHazards, drawStatuses, drawStatusProjectile } from './status-effects.js';
+import { createGate, registerEnemy, recordDefeat, clearGate, remainingRequired } from './encounters.js';
 import { drawXMan } from './fighter-sprites.js';
 import { ATTACK_STRENGTH, combatAttacks, resolveCombat } from './combat.js';
 import { drawCombatSpecials, drawAttackProjectile, drawClashEffect } from './combat-effects.js';
@@ -6,6 +24,12 @@ import { WORLD_WIDTH, WORLD_HEIGHT, PLAYER_SPAWN, ENEMY_SPAWN, createPlatforms }
 import { ArenaCamera } from './camera.js';
 import { ArenaInput } from './input.js';
 import { overdriveFrame, drawOverdrive, TRANSFORM_DURATION, REVERT_DURATION, CHAIN_CONTACT } from './overdrive-sprites.js';
+import { createSpider, updateSpider, hurtSpider, isCommitted } from './spider.js';
+import { drawSpider } from './spider-sprites.js';
+import { createBat, updateBat, hurtBat, batCommitted } from './bat.js';
+import { drawBat, drawSkyPlatform } from './sky-sprites.js';
+import { BRIDGE_WIDTH, BRIDGE_HEIGHT, BRIDGE_CHECKPOINT, createBridgePlatforms, createBridge, advanceBridge, activateBridgeCombat, drawBridgeObjectives } from './bridge.js';
+import { loadProgress, saveProgress, createNest, advanceNest, completeNestWave, drawPendingSpawns, NEST_WAVES } from './nest.js';
 
 const WIDTH = 1440;
 const HEIGHT = 780;
@@ -22,6 +46,12 @@ export class ArenaGame {
     this.mode = 'ready';
     this.sound = true;
     this.difficulty = 'normal';
+    this.encounter = 'duel';
+    this.overdriveConfig={...OVERDRIVE_TUNING,...options.overdriveTuning};
+    this.nextCreatureId = 0; this.encounterSerial = 0;
+    try { this.progressStorage = options.progressStorage ?? window.localStorage; } catch { this.progressStorage = undefined; }
+    this.progress = loadProgress(this.progressStorage);
+    this.liveEnemySnapshots = new Map();
     this.keys = new Set();
     this.input = new ArenaInput(this, options.inputNow);
     this.clock = 0;
@@ -32,7 +62,7 @@ export class ArenaGame {
       img.src = `./assets/${name}.${name === 'x-man-atlas' ? 'png' : 'svg'}`;
       img.onload = () => { this.assets[name] = img; };
     }
-    for (const name of ['xman-transform', 'xman-overdrive-combat', 'xman-overdrive-movement']) {
+    for (const name of ['xman-transform', 'xman-overdrive-combat', 'xman-overdrive-movement', 'ember-spider', 'sky-ruins-background', 'sky-ruins-platforms', 'bat-zombie-sheet', 'flame-sprite-enemy', 'stone-golem-boss-combat', 'stone-golem-effects', 'whispering-canopy-background', 'whispering-canopy-terrain', 'vine-creature-combat', 'vine-creature-effects', 'vine-titan-boss-attacks', 'vine-titan-signature-effects','crimson-overdrive-effects','leaf-spirit-base-clean','leaf-spirit-combat-clean','nightfang-boss-combat','nightfang-effects','nightfang-wolf-minions','nightfang-movement-expansion']) {
       const img = new Image();
       img.onload = () => { this.assets[name] = img; };
       img.src = `./assets/${name}.png`;
@@ -57,11 +87,24 @@ export class ArenaGame {
   }
 
   reset() {
+    captureLevelActors(this);
+    initializeLevelRoster(this);
     this.neutralControls();
-    this.overdriveRemaining = 0;
+    this.encounterId = this.encounter + ":" + (++this.encounterSerial);
+    this.statuses = freshStatuses(); this.hazards = []; this.titanHazards=[];
+    this.gate = null;this.hunt=null;
+    const bridgeMode = this.encounter === 'bridge', shrineMode = this.encounter === 'shrine', bossMode = ['sanctuary','golem-practice'].includes(this.encounter), canopyMode=['canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter);
+    this.world = { width: huntMode(this.encounter) ? HUNT_WIDTH : canopyMode ? CANOPY_WIDTH : bossMode ? SANCTUARY_WIDTH : shrineMode ? SHRINE_WIDTH : bridgeMode ? BRIDGE_WIDTH : WORLD_WIDTH, height: huntMode(this.encounter) ? HUNT_HEIGHT : canopyMode ? CANOPY_HEIGHT : bossMode ? SANCTUARY_HEIGHT : shrineMode ? SHRINE_HEIGHT : bridgeMode ? BRIDGE_HEIGHT : WORLD_HEIGHT };
+    this.platforms = huntMode(this.encounter) ? createHuntPlatforms() : canopyMode ? createCanopyPlatforms() : bossMode ? createSanctuaryPlatforms() : shrineMode ? createShrinePlatforms() : bridgeMode ? createBridgePlatforms() : createPlatforms();
+    this.camera.worldWidth = this.world.width; this.camera.worldHeight = this.world.height;
+    this.camera.followPlayer = this.encounter !== 'duel'; this.camera.bossFocus=null;this.camera.allowBossZoom=canopyMode;this.camera.followFloorY=canopyMode?760:520;
+    this.overdriveRemaining = 0;resetOverdriveCombat(this);
     this.player = { ...defenseState(), ...PLAYER_SPAWN, vx: 0, vy: 0, hp: 100, dir: 1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, dashTime: 0, drop: 0, coyote: .1, jumpBuffer: 0, jumpHeld: false, poseTime: 0, stridePhase: 0, footTimer: 0, landing: 0 };
     Object.assign(this.player, { overdrive: false, formPhase: null, formTime: 0, slashCombo: 0, lastSlashTime: -Infinity, slashAirborne: false, jumpElapsed: 0, idleTime: 0 });
     this.enemy = { ...defenseState(), ...ENEMY_SPAWN, vx: 0, vy: 0, hp: 100, dir: -1, grounded: true, jumps: 0, invincible: 0, action: 'idle', actionTime: 0, shoot: 1.6, charge: 0, jumpTimer: 0, aiTime: 0, drop: 0, volley: 0, heavy: false, move: 'blast', guardTimer: 0, defenseReaction: 0 };
+    this.player.id = 'player';
+    this.enemy.id = 'y-man';
+    this.spiders = [];
     this.energy = 40;
     this.time = 0;
     this.combo = 0;
@@ -83,10 +126,166 @@ export class ArenaGame {
     this.laser = null;
     this.ghostTimer = 0;
     this.accumulator = 0;
-    this.camera.reset(this.player, this.enemy);
+    if (!bridgeMode && !shrineMode && !bossMode && !canopyMode) this.gate = createGate(this.encounterId, 22, 3100);
+    if (this.encounter === 'duel') registerEnemy(this, this.enemy);
+    if (this.encounter === 'spider') this.spawnSpider('ember', 1600);
+    this.nest = this.encounter === 'nest' ? createNest(this.progress) : null;
+    if(this.nest)this.nest.pending=this.nest.pending.map(e=>({...e,...runStamp(this)}));
+    if (this.nest) { this.gate.pending = this.nest.pending.length; this.gate.wavesRemaining = NEST_WAVES.length - this.nest.waveIndex - 1; }
+    this.bridge = bridgeMode ? createBridge() : null;
+    this.shrine = shrineMode ? createShrine(this) : null;
+    this.canopy=this.encounter==='canopy'?createCanopy(this):null;
+    if(huntMode(this.encounter))this.hunt=createHunt(this);
+    if(this.encounter==='canopy-practice')this.canopy=createCanopy(this);
+    if(this.encounter.startsWith('leaf-'))this.spawnLeaf('practice-'+this.encounter,this.encounter.split('-')[1],850,900);
+    if(canopyMode)Object.assign(this.player,this.encounter==='canopy'&&this.progress.forestCheckpoint==='boss'?CANOPY_BOSS_CHECKPOINT:CANOPY_ENTRANCE);
+    if(this.encounter.startsWith('leaf-'))Object.assign(this.player,{x:500,y:900});
+    if(this.encounter==='titan-practice'){Object.assign(this.player,{x:4600,y:900});this.spawnTitan('practice-vine-titan',5500,900);}
+    if (bossMode) Object.assign(this.player, SANCTUARY_CHECKPOINT);
+    if (this.encounter==='golem-practice') this.spawnGolem('practice-stone-golem',1000,700);
+    if (shrineMode) Object.assign(this.player, SHRINE_CHECKPOINT);
+    if (bridgeMode) Object.assign(this.player, BRIDGE_CHECKPOINT);
+    if (this.nest) {
+      const { x, y, hp, energy } = this.nest.checkpoint;
+      Object.assign(this.player, { x, y, hp });
+      this.energy = energy;
+    }
+    this.camera.bossFocus=this.spiders.find(a=>['vine-titan','nightfang'].includes(a.kind)&&a.hp>0&&Math.abs(a.x-this.player.x)<(a.kind==='nightfang'?950:1400))||null;
+    this.camera.reset(this.player, this.cameraTargets());
+  }
+
+  transitionArea(destination = null) {
+    const p = this.player;
+    const target = destination || (this.encounter==='moonlit'&&p.x<150&&p.grounded?'canopy':this.encounter==='canopy'&&p.x<150&&p.grounded?'sanctuary':this.encounter === 'sanctuary' && p.x < 150 && p.grounded ? 'shrine' : this.encounter === 'shrine' && p.x < 150 && p.grounded ? 'bridge' : this.encounter === 'nest' && p.x > 2970 && p.grounded ? 'bridge' : this.bridge && p.x < 150 && p.grounded ? 'nest' : null);
+    if (!target) return false;
+    const travel = { hp: p.hp, energy: this.energy, overdriveRemaining: this.overdriveRemaining,overdriveDuration:this.overdriveDuration,
+      overdrive: p.overdrive, formPhase: p.formPhase, formTime: p.formTime, cooldowns: { ...this.cooldowns }, statuses: this.statuses,
+      movement: [...this.keys].filter(key => key === 'KeyA' || key === 'KeyD') };
+    this.previousArea=this.encounter;
+    if(!this.selectEncounter(target,{travel:true}))return false;
+    if (target === 'shrine' && this.previousArea === 'sanctuary') Object.assign(this.player,{x:3650,y:700});
+    if(target==='sanctuary'&&this.previousArea==='canopy')Object.assign(this.player,{x:2750,y:700});
+    if(target==='canopy')Object.assign(this.player,this.previousArea==='moonlit'?{x:6500,y:900}:CANOPY_ENTRANCE);
+    if (target === 'nest') Object.assign(this.player, { x: 2810, y: 660 });
+    if (target === 'bridge' && this.previousArea === 'shrine') Object.assign(this.player,{x:4300,y:700});
+    Object.assign(this.player, { hp: travel.hp, overdrive: travel.overdrive, formPhase: travel.formPhase, formTime: travel.formTime });
+    this.energy = travel.energy; this.overdriveRemaining = travel.overdriveRemaining;this.overdriveDuration=travel.overdriveDuration; this.cooldowns = travel.cooldowns; this.statuses = travel.statuses;
+    for (const key of travel.movement) this.keys.add(key);
+    this.camera.reset(this.player, this.cameraTargets());
+    this.start(); this.options.onAreaChanged?.(target);
+    return true;
+  }
+  enemyActors() { return (this.encounter === 'duel' ? [this.enemy] : this.spiders).filter(actor => actor.hp > 0); }
+  cameraTargets() { return this.encounter === 'duel' ? this.enemy : []; }
+  isEncounterLive(id) { return this.mode === 'playing' && (id === this.encounterId || id === this.gate?.id) && !(this.gate?.id === id && this.gate.cleared); }
+  attackSource(attack) {
+    if (attack?.source) return attack.source;
+    if (attack?.sourceId) return this.spiders.find(actor => actor.id === attack.sourceId);
+    return attack?.owner === 'player' ? this.player : attack?.owner === 'enemy' && this.encounter === 'duel' ? this.enemy : null;
+  }
+  cancelActorAttacks(actor) {
+    for (const attack of [...this.attackVolumes, ...this.projectiles, ...this.specials]) {
+      if ((attack.source === actor || attack.sourceId === actor.id) && !attack.survivesSource) { attack.cancelled = true; attack.life = 0; }
+    }
+  }
+  persistProgress() { if(!scopeFor(this.encounter))return false;return saveProgress(this.progress, this.progressStorage); }
+  guardRun(callback) {
+    const run=this.runId,epoch=this.progress.saveEpoch,generation=this.encounterId;
+    return (...args)=>{if(run!==this.runId||epoch!==this.progress.saveEpoch||generation!==this.encounterId)return false;return callback(...args);};
+  }
+  replayLevel(options={}) {
+    if(!scopeFor(this.encounter)){this.restart();return true;}
+    this.persistProgress();const prior=this.progress,area=this.encounter;
+    const next=forkReplay(prior,area,options);
+    if(!saveProgress(next,this.progressStorage,{expectedEpoch:prior.saveEpoch})){this.options.onNotice?.('New attempt could not be saved. Your existing run is unchanged.');return false;}
+    this.neutralControls();this.spiders=[];this.liveEnemySnapshots.clear();this.progress=next;
+    this.selectEncounter(area);this.start();return true;
+  }
+  restoreAttempt() {
+    const area=this.progress.activeAttempt?.selectedLevel||checkpointArea(this.progress.campaignCheckpoint);
+    if(!area||!this.selectEncounter(area,{restore:true}))return false;
+    if(this.mode!=='completed')this.start();return true;
+  }
+  continueCampaign() {
+    const wasReplay=this.progress.replaySession,old=this.progress;
+    let area=checkpointArea(old.campaignCheckpoint)||'bridge';
+    if(!wasReplay&&completedAttempt(old,this.encounter)&&area===this.encounter)area=({nest:'bridge',bridge:'shrine',shrine:'sanctuary',sanctuary:'canopy',canopy:'moonlit'})[area]||area;
+    const next=returnToCampaign(old);
+    if(!saveProgress(next,this.progressStorage,{expectedEpoch:old.saveEpoch}))return false;
+    this.neutralControls();this.spiders=[];this.liveEnemySnapshots.clear();this.progress=next;
+    if(!this.selectEncounter(area))return false;
+    if(this.mode!=='completed')this.start();return true;
+  }
+
+  restoreRosterActor(actor) {
+    if(this.encounter.endsWith('-practice'))return actor;
+    if (rosterEntry(actor.id)||shrineEntry(actor.id)||canopyEntry(actor.id)) Object.assign(actor, this.liveEnemySnapshots.get(actor.id) || {});
+    return actor;
+  }
+  spawnSpider(role, x, y = 660, required = true, stableId = null) {
+    if (stableId && this.spiders.some(a => a.id === stableId)) return this.spiders.find(a => a.id === stableId);
+    const actor = this.restoreRosterActor(createSpider(stableId || `spider-${++this.nextCreatureId}`, role, x, y));
+    this.spiders.push(actor);
+    registerEnemy(this, actor, required);
+    return actor;
+  }
+  spawnBat(x, y, required = true, stableId = null) {
+    if (stableId && this.spiders.some(a => a.id === stableId)) return this.spiders.find(a => a.id === stableId);
+    const actor = this.restoreRosterActor(createBat(stableId || `bat-${++this.nextCreatureId}`, x, y));
+    this.spiders.push(actor);
+    registerEnemy(this, actor, required);
+    return actor;
+  }
+  spawnFlame(x,y,stableId=null) {
+    if(stableId&&this.spiders.some(a=>a.id===stableId))return this.spiders.find(a=>a.id===stableId);
+    const actor=this.restoreRosterActor(createFlame(stableId||`flame-${++this.nextCreatureId}`,x,y));
+    this.spiders.push(actor);registerEnemy(this,actor,true);return actor;
+  }
+  spawnGolem(id=GOLEM_ID,x=1600,y=700) {
+    const old=this.spiders.find(a=>a.id===id);if(old)return old;
+    const actor=createGolem(id,x,y);this.spiders.push(actor);registerEnemy(this,actor,true);return actor;
+  }
+  recordGolemFall(actor) { recordDefeat(this,actor,'fall'); }
+  spawnLeaf(id,role,x,y=900) {
+    const old=this.spiders.find(a=>a.id===id);if(old)return old;
+    const actor=this.restoreRosterActor(createLeaf(id,role,x,y));this.spiders.push(actor);registerEnemy(this,actor,true);return actor;
+  }
+  spawnTitan(id=TITAN_ID,x=5500,y=900) {
+    const old=this.spiders.find(a=>a.id===id);if(old)return old;
+    const actor=createTitan(id,x,y);this.spiders.push(actor);registerEnemy(this,actor,true);return actor;
+  }
+  selectEncounter(type,options={}) {
+    if (!['duel', 'spider', 'nest', 'bridge', 'shrine', 'sanctuary', 'golem-practice', 'canopy', 'titan-practice', 'canopy-practice', 'leaf-scout-practice', 'leaf-binder-practice', 'leaf-guard-practice','moonlit','nightfang-practice'].includes(type)) return false;
+    if(type==='moonlit'&&!this.progress.forestComplete&&!this.progress.clearedEncounters.includes('whispering-canopy'))return false;
+    if(type==='canopy'&&!this.progress.clearedEncounters.includes('stone-golem-sanctuary'))return false;
+    if(type==='sanctuary'&&!this.progress.clearedEncounters.includes('forgotten-shrine'))return false;
+    if(type==='shrine'&&!this.progress.portalActivated&&!this.progress.clearedEncounters.includes('broken-skybridge'))return false;
+    captureLevelActors(this);
+    this.encounter = type;
+    const attempt=selectAttempt(this.progress,type);this.runId=attempt?.runId||null;
+    if(attempt){
+      // A complete validated ledger also repairs legacy saves written before
+      // their portal callback. Loading it never awards or emits another clear.
+      if(completedAttempt(this.progress,type)){
+        if(type==='bridge')this.progress.portalActivated=true;
+        if(type==='shrine')this.progress.shrineAltarActive=true;
+        if(type==='canopy')this.progress.forestComplete=true;
+      }
+      this.progress.checkpoint=type==='canopy'&&this.progress.forestCheckpoint==='boss'?'canopy-boss':type+'-entrance';
+      this.persistProgress();
+    }
+    this.spiders = [];
+    this.mode = 'ready';
+    this.reset();
+    this.loadedAttemptComplete=!!attempt&&completedAttempt(this.progress,type)&&!options.travel;
+    if(this.loadedAttemptComplete)this.mode='completed';
+    this.emit();
+    if(this.loadedAttemptComplete)this.options.onAttemptLoaded?.({encounter:type,completed:true,runId:this.runId});
+    return true;
   }
 
   start() {
+    if(this.mode==='completed')return false;
     if (this.mode === 'paused') return this.resume();
     if (this.mode === 'ended') this.reset();
     this.mode = 'playing';
@@ -94,7 +293,7 @@ export class ArenaGame {
     this.emit();
   }
 
-  restart() { this.reset(); this.mode = 'playing'; this.keys.clear(); this.unlockAudio(); this.emit(); }
+  restart() { if(scopeFor(this.encounter)&&completedAttempt(this.progress,this.encounter))return this.replayLevel();this.reset(); this.mode = 'playing'; this.keys.clear(); this.unlockAudio(); this.emit(); }
   pause() { if (this.mode !== 'playing') return; this.mode = 'paused'; this.neutralControls(); this.emit(); this.options.onPause?.(true); }
   resume() { if (this.mode !== 'paused') return; this.mode = 'playing'; this.neutralControls(); this.unlockAudio(); this.emit(); this.options.onPause?.(false); }
   setSound(value) { this.sound = Boolean(value); }
@@ -136,7 +335,7 @@ export class ArenaGame {
   dropThrough() {
     const p = this.player;
     const platform = this.platforms.find(platform => p.grounded && Math.abs(p.y - platform.y) < 4 && p.x > platform.x && p.x < platform.x + platform.w);
-    if (this.mode !== 'playing' || !platform || platform === this.platforms[0]) return false;
+    if (this.mode !== 'playing' || !platform || platform.solid || platform === this.platforms[0]) return false;
     this.guard(false);
     this.guardRecovery = .22;
     p.drop = .22; p.coyote = 0; p.jumpBuffer = 0; p.jumpHeld = false;
@@ -146,6 +345,7 @@ export class ArenaGame {
 
   transform() {
     if (this.mode !== 'playing') return false;
+    if(this.finalXCast)return false;
     if (this.overdriveRemaining > 0 || this.energy < 100) {
       const message = this.overdriveRemaining > 0 ? 'CRIMSON OVERDRIVE ACTIVE' : 'CRIMSON OVERDRIVE NEEDS 100% ENERGY';
       this.floaters.push({ x: this.player.x, y: this.player.y - 175, text: message, color: '#ff9baa', life: 1.5 });
@@ -153,7 +353,7 @@ export class ArenaGame {
       return false;
     }
     this.energy = 0;
-    this.overdriveRemaining = 12;
+    this.overdriveDuration=this.overdriveConfig.duration;this.counterCharge=0;this.overdriveRemaining=this.overdriveDuration;
     Object.assign(this.player, { overdrive: true, formPhase: 'transform', formTime: 0 });
     if (!this.player.grounded || this.player.guarding || this.player.actionTime > 0 || this.player.dashTime > 0 || Math.abs(this.player.vx) > 70) this.player.formPhase = null;
     this.sparks(this.player.x, this.player.y - 70, '#ff2947', 45, 320);
@@ -212,7 +412,8 @@ export class ArenaGame {
   }
   dash() {
     if (this.mode !== 'playing' || this.cooldowns.dash > 0 || this.laser || this.player.guardBroken > 0 || this.player.evadeTime > 0) return false;
-    this.guard(false);
+    interruptFinalX(this);this.guard(false);
+    breakWeb(this);
     this.player.dashTime = .17;
     this.player.formPhase = null;
     // The middle transformed Flash Step frame already includes a ghost trail.
@@ -230,7 +431,7 @@ export class ArenaGame {
     this.touchGuard = false;
     this.touchSlash = false;
     this.guardRecovery = 0;
-    for (const actor of [this.player, this.enemy]) {
+    for (const actor of [this.player, this.enemy, ...(this.spiders || [])]) {
       if (!actor) continue;
       actor.guarding = false;
       actor.jumpHeld = false;
@@ -315,7 +516,8 @@ export class ArenaGame {
   attack(type = 'slash', upward = false) {
     if (this.mode !== 'playing' || this.cooldowns[type] > 0 || this.laser || this.player.guarding || this.player.guardBroken > 0 || this.player.evadeTime > 0) return false;
     const p = this.player;
-    const damageMultiplier = this.overdriveRemaining > 0 ? 1.25 : 1;
+    const variation=tryOverdriveAttack(this,type,upward);if(variation!==null)return variation;
+    const damageMultiplier = this.overdriveRemaining > 0 ? this.overdriveConfig.damageBonus : 1;
     if (type === 'slash') {
       this.cooldowns.slash = .38;
       p.action = 'slash'; p.actionTime = .3;
@@ -344,7 +546,8 @@ export class ArenaGame {
     } else if (type === 'laser') {
       this.cooldowns.laser = 4;
       p.action = 'laser'; p.actionTime = .86;
-      this.laser = { type: 'laser', owner: 'player', shape: 'beam', length: WORLD_WIDTH, strength: 3, damage: 29 * damageMultiplier, life: .82, phase: 'charging', elapsed: 0, dir: p.dir, x: p.x + p.dir * 55, y: p.y - 72, hit: false, particleTimer: 0 };
+      this.laser = { type: 'laser', owner: 'player', shape: 'beam', length: this.world.width, strength: 3, damage: 29 * damageMultiplier, life: .82, phase: 'charging', elapsed: 0, dir: p.dir, x: p.x + p.dir * 55, y: p.y - 72, hit: false, particleTimer: 0 };
+      commitLaserCounter(this);
       this.effects.push({ type: 'charge-ring', x: p.x + p.dir * 55, y: p.y - 72, life: .32, max: .32, color: '#ff344e' });
       this.tone(170, 950, .32, 'sine', .045);
     } else if (type === 'orbit') {
@@ -374,14 +577,16 @@ export class ArenaGame {
     return true;
   }
 
-  hit(target, damage, direction, type, attack = null) {
+  hit(target, damage, direction, type, attack = null, region = null) {
+    if(target!==this.player&&!currentRunSource(this,target)||attack?.owner==='enemy'&&(!currentRunSource(this,attack)||!currentRunSource(this,attack.source)))return {outcome:'stale',consumed:false};
     if (target.hp <= 0 || target.invincible > 0 || target.evadeTime > 0) return { outcome: 'evaded', consumed: false };
     const isPlayer = target === this.player;
     let outcome = 'hit';
-    const source = attack?.owner === 'player' ? this.player : attack?.owner === 'enemy' ? this.enemy : null;
+    const source = this.attackSource(attack);
     const frontal = attack?.projectile ? direction * target.dir < 0 : source ? (source.x - target.x) * target.dir >= -8 : direction * target.dir < 0;
     if (target.guarding && target.guardBroken <= 0 && frontal) {
       if (target.guardTime <= .16) {
+        if(isPlayer){grantCounterCharge(this,attack);parryNightfang(this,attack);}
         target.parryFlash = .3;
         this.effects.push({ type: 'parry', owner: isPlayer ? 'player' : 'enemy', x: target.x + target.dir * 34, y: target.y - 70, dir: target.dir, life: .4, max: .4 });
         this.floaters.push({ x: target.x, y: target.y - 170, text: 'PERFECT PARRY', color: isPlayer ? '#ffe3bf' : '#d9ffb1', life: .8 });
@@ -398,8 +603,19 @@ export class ArenaGame {
         this.effects.push({ type: 'block', owner: isPlayer ? 'player' : 'enemy', x: target.x + target.dir * 34, y: target.y - 70, dir: target.dir, life: .25, max: .25 });
       }
     }
+    if (attack?.statusEffect) {
+      const applied = !['blocked', 'parried'].includes(outcome) && applyStatus(this, attack.statusEffect, attack);
+      if (applied) {
+        this.floaters.push({ x: target.x, y: target.y - 150, text: attack.statusEffect === 'web' ? 'WEBBED' : 'POISONED', color: attack.statusEffect === 'web' ? '#d5f3ff' : '#b4f377', life: 1 });
+        if (attack.statusEffect === 'poison') this.effects.push({ type: 'poison-splash', x: target.x, y: target.y - 50, life: .4, max: .4, hostile: true, encounterId: attack.encounterId });
+      }
+      return { outcome, consumed: true, damage: 0 };
+    }
+    if(target.kind==='stone-golem'&&target.coreExposed) damage *= GOLEM_TUNING.coreBonus;
+    if(target.kind==='vine-titan'&&target.rootsExposed&&region==='root')damage*=TITAN_TUNING.rootBonus;
+    if(isPlayer&&outcome!=='blocked'&&attack?.statusOnHit)applyStatus(this,attack.statusOnHit,attack);
     target.hp = Math.max(0, target.hp - damage);
-    if (isPlayer) target.formPhase = null;
+    if (isPlayer) {target.formPhase = null;if(outcome!=='blocked')interruptFinalX(this);}
     target.invincible = outcome === 'blocked' ? .08 : isPlayer ? .62 : .22;
     target.vx = direction * (outcome === 'blocked' ? 55 : type === 'burst' ? 520 : 230);
     if (outcome !== 'blocked') {
@@ -414,7 +630,19 @@ export class ArenaGame {
       this.combo++; this.bestCombo = Math.max(this.bestCombo, this.combo); this.comboTimer = 2.6;
     } else if (isPlayer) { this.combo = 0; this.energy = Math.min(100, this.energy + 6); }
     this.tone(isPlayer ? 95 : 145, 45, .1, 'square', .035);
-    if (target.hp <= 0) this.finish(isPlayer ? 'enemy' : 'player');
+    if(target.kind==='nightfang')hurtNightfang(this,target);
+    if(target.kind==='hunt-wolf')hurtHuntWolf(this,target);
+    if(target.kind==='leaf-spirit')hurtLeaf(this,target,outcome);
+    if (target.kind === 'ember-spider') hurtSpider(this, target);
+    if (target.kind === 'vampire-bat') hurtBat(this, target);
+    if (target.kind === 'flame-sprite') hurtFlame(this, target);
+    if (target.kind === 'stone-golem') hurtGolem(this,target);
+    if(target.kind==='vine-titan')hurtTitan(this,target,region);
+    if(outcome!=='blocked')counterStagger(this,target,attack);
+    if (target.hp <= 0) {
+      if (isPlayer) this.finish('enemy');
+      else { recordDefeat(this, target); if (this.encounter === 'duel') clearGate(this, () => this.finish('player')); }
+    }
     return { outcome, consumed: true, damage };
   }
 
@@ -424,22 +652,31 @@ export class ArenaGame {
     this.mode = 'ended';
     const transformedDefeat = winner === 'enemy' && this.player.overdrive;
     Object.assign(this.player, { overdrive: false, formPhase: transformedDefeat ? 'defeat' : null, formTime: 0, defeatStarted: this.clock });
-    this.overdriveRemaining = 0;
+    this.overdriveRemaining = 0;resetOverdriveCombat(this);
     this.laser = null;
     this.attackVolumes = [];
     this.specials = [];
     this.projectiles = [];
+    clearHostileEffects(this);this.titanHazards=[];
     this.neutralControls();
-    const loser = winner === 'player' ? this.enemy : this.player;
-    loser.action = 'defeat';
-    this.sparks(loser.x, loser.y - 60, winner === 'player' ? '#adff5f' : '#ff4a64', 65, 380);
+    if (this.nest && winner !== 'player') this.nest.pending = [];
+    if (this.bridge) this.bridge.pending = [];
+    if (this.shrine) this.shrine.pending = [];
+    if(this.canopy)this.canopy.pending=[];if(this.hunt){this.hunt.darkness=0;this.hunt.trails=[];this.hunt.debris=[];}
+    for (const actor of this.spiders) this.cancelActorAttacks(actor);
+    const loser = winner === 'player' ? (this.encounter === 'duel' ? this.enemy : this.spiders.at(-1)) : this.player;
+    if (loser) {
+      loser.action = 'defeat';
+      this.sparks(loser.x, loser.y - 60, winner === 'player' ? '#adff5f' : '#ff4a64', 65, 380);
+    }
     this.emit();
-    this.options.onEnd?.({ winner, victory: winner === 'player', bestCombo: this.bestCombo, playerHealth: this.player.hp, enemyHealth: this.enemy.hp });
+    this.options.onEnd?.({ winner, victory: winner === 'player', encounter: this.encounter, rewardEarned: this.nest?.rewardEarned || false, bestCombo: this.bestCombo, playerHealth: this.player.hp, enemyHealth: this.enemyActors().reduce((sum, actor) => sum + actor.hp, 0) });
   }
 
   update(dt) {
     if (this.mode !== 'paused') this.clock += dt;
     if (this.mode !== 'paused') {
+      for (const actor of this.spiders) if (actor.hp <= 0) actor.stateTime += dt;
       for (const a of this.particles) { a.x += a.vx * dt; a.y += a.vy * dt; a.vy += a.gravity * dt; a.life -= dt; }
       this.particles = this.particles.filter(a => a.life > 0);
       for (const a of this.effects) a.life -= dt;
@@ -449,30 +686,35 @@ export class ArenaGame {
       this.shake = Math.max(0, this.shake - dt * 32);
       this.flash = Math.max(0, this.flash - dt);
     }
-    if (this.mode !== 'playing') { if (this.mode === 'ready') this.camera.update(dt, this.player, this.enemy); return; }
+    if (this.mode !== 'playing') { if (this.mode === 'ready') this.camera.update(dt, this.player, this.cameraTargets()); return; }
     this.time += dt;
+    updateStatuses(this, dt);
+    if (this.mode !== 'playing') return;
+    updateHazards(this, dt);
+    if (this.nest) advanceNest(this, dt);
     const wasOverdrive = this.overdriveRemaining > 0;
     this.overdriveRemaining = Math.max(0, this.overdriveRemaining - dt);
+    this.counterCharge=Math.max(0,this.counterCharge-dt);
     this.player.overdrive = this.overdriveRemaining > 0;
     this.player.formTime += dt;
     this.player.jumpElapsed += dt;
     this.player.idleTime += dt;
     if (wasOverdrive && !this.player.overdrive) {
       this.player.formPhase = 'revert';
-      this.player.formTime = 0;
+      this.player.formTime = 0;this.counterCharge=0;
     }
     if ((this.player.formPhase === 'transform' && this.player.formTime >= TRANSFORM_DURATION) ||
         (this.player.formPhase === 'revert' && this.player.formTime >= REVERT_DURATION)) this.player.formPhase = null;
     this.guardRecovery = Math.max(0, this.guardRecovery - dt);
     this.input.flush();
     this.updateDefense(this.player, dt);
-    this.updateDefense(this.enemy, dt);
+    if (this.encounter === 'duel') this.updateDefense(this.enemy, dt);
     this.energy = Math.min(100, this.energy + dt * 2.5);
     for (const key of Object.keys(this.cooldowns)) this.cooldowns[key] = Math.max(0, this.cooldowns[key] - dt);
     this.comboTimer -= dt;
     if (this.comboTimer <= 0) this.combo = 0;
     const p = this.player;
-    for (const fighter of [this.player, this.enemy]) { fighter.previousX = fighter.x; fighter.previousY = fighter.y; }
+    for (const fighter of [this.player, ...this.enemyActors()]) { fighter.previousX = fighter.x; fighter.previousY = fighter.y; }
     p.poseTime += dt * (p.grounded ? Math.abs(p.vx) / 365 : 1);
     p.stridePhase += Math.abs(p.vx) * dt * .05;
     p.coyote = p.grounded ? .1 : Math.max(0, p.coyote - dt);
@@ -491,12 +733,14 @@ export class ArenaGame {
       const input = Number(right) - Number(left);
       if (input) p.formPhase = null;
       const response = input ? (p.grounded ? 19 : 11) : (p.grounded ? 22 : 3.5);
-      p.vx = lerp(p.vx, input * (p.guarding ? 105 : this.laser ? 100 : 385), 1 - Math.exp(-dt * response));
+      p.vx = lerp(p.vx, input * (p.guarding ? 105 : this.laser ? 100 : 385) * movementSlow(this.statuses), 1 - Math.exp(-dt * response));
       if (Math.abs(p.vx) < 2 && !input) p.vx = 0;
       if (input && !this.laser) p.dir = input;
       if ((this.input.slashHeld || this.touchSlash) && !this.laser && !p.guarding) this.attack('slash');
     }
     this.physics(p, dt);
+    if (this.transitionArea()) return;
+    if (this.fallRecovered) { this.fallRecovered = false; return; }
     if (p.grounded && p.jumpBuffer > 0) this.consumeJump();
     const hasBakedTrail = p.overdrive && p.dashTime > 0;
     if (!hasBakedTrail && ((!p.grounded && Math.hypot(p.vx, p.vy) > 60) || p.dashTime > 0)) {
@@ -510,7 +754,26 @@ export class ArenaGame {
       p.footTimer += dt;
       if (p.footTimer > .075) { p.footTimer = 0; this.sparks(p.x - p.dir * 19, p.y - 1, '#a5a9bf', 2, 45); }
     } else p.footTimer = 0;
-    this.updateAI(dt);
+    if (this.encounter === 'duel') {
+      if(this.enemy.counterStaggerUntil>this.time){this.enemy.vx*=Math.exp(-dt*12);this.physics(this.enemy,dt);}
+      else this.updateAI(dt);
+    }
+    else for (const actor of this.spiders) {
+      if (this.gate?.cleared && actor.encounterId === this.gate.id) { this.cancelActorAttacks(actor); continue; }
+      const nearby = this.enemyActors().filter(a => Math.abs(a.x - p.x) < 850).sort((a,b) => Math.abs(a.x-p.x)-Math.abs(b.x-p.x)).slice(0,4);
+      const canCommit = nearby.includes(actor) && nearby.filter(a => isCommitted(a) || batCommitted(a) || flameCommitted(a) || leafCommitted(a)).length < 1;
+      if(actor.counterStaggerUntil>this.time&&actor.hp>0){actor.vx*=Math.exp(-dt*12);if(actor.kind==='leaf-spirit'){actor.invincible=Math.max(0,actor.invincible-dt);actor.animationTime+=dt;}if(!['vampire-bat','leaf-spirit'].includes(actor.kind))this.physics(actor,dt);continue;}
+      if(actor.kind==='nightfang')updateNightfang(this,actor,dt);
+      else if(actor.kind==='hunt-wolf')updateHuntWolf(this,actor,dt);
+      else if(actor.kind==='leaf-spirit')updateLeaf(this,actor,dt,canCommit);
+      else if(actor.kind==='vine-titan')updateTitan(this,actor,dt);
+      else if (actor.kind === 'stone-golem') updateGolem(this,actor,dt);
+      else if (actor.kind === 'flame-sprite') updateFlame(this,actor,dt,canCommit);
+      else if (actor.kind === 'vampire-bat') updateBat(this, actor, dt, canCommit);
+      else updateSpider(this, actor, dt, canCommit);
+    }
+    if(this.encounter.startsWith('leaf-')&&this.spiders.length&&this.spiders.every(a=>a.hp<=0))this.finish('player');
+    updateOverdriveCombat(this,dt);
     this.updateLaser(dt);
     this.updateSpecials(dt);
     for (const volume of this.attackVolumes) {
@@ -521,20 +784,34 @@ export class ArenaGame {
         if (volume.windup <= 1e-8) volume.phase = 'active';
       }
       if (volume.follow) {
-        const owner = volume.owner === 'player' ? this.player : this.enemy;
-        volume.x = owner.x + volume.dir * volume.offset; volume.y = owner.y - 65;
+        const owner = this.attackSource(volume);
+        if (!owner || owner.hp <= 0) { volume.cancelled = true; volume.life = 0; continue; }
+        volume.x = owner.x + volume.dir * volume.offset; volume.y = owner.y - (volume.yOffset ?? 65);
       }
     }
+    updateTitanHazards(this,dt);
     for (const a of this.projectiles) {
       a.previousX = a.x; a.previousY = a.y;
+      updateNightfangWave(a,dt);
       a.projectile = true;
       a.strength ??= ATTACK_STRENGTH[a.kind] || 1;
+      a.vy += (a.gravity || 0) * dt;
       a.x += a.vx * dt; a.y += a.vy * dt; a.life -= dt; a.rotation += dt * 8;
-      if (Math.random() < .5) this.particles.push({ x: a.x, y: a.y, vx: -a.vx * .08 + random(-20, 20), vy: random(-35, 35), life: .3, max: .3, color: a.owner === 'player' ? '#ff3f59' : '#9efb4b', size: random(1, 4), gravity: 0 });
+      if(!waveOnTerrain(this,a))continue;
+      if (a.kind!=='nightfang-sonic'&&Math.random() < .5) this.particles.push({ x: a.x, y: a.y, vx: -a.vx * .08 + random(-20, 20), vy: random(-35, 35), life: .3, max: .3, color: a.owner === 'player' ? '#ff3f59' : '#9efb4b', size: random(1, 4), gravity: 0 });
     }
     resolveCombat(this);
-    this.camera.update(dt, this.player, this.enemy);
-    this.projectiles = this.projectiles.filter(a => a.life > 0 && a.x > -100 && a.x < WORLD_WIDTH + 100 && a.y > -300 && a.y < WORLD_HEIGHT + 100);
+    if (this.encounter === 'spider' && this.mode === 'playing') clearGate(this, () => this.finish('player'));
+    if (this.nest) completeNestWave(this);
+    if (this.bridge) { const area=this.encounter; advanceBridge(this,dt); if(area!==this.encounter)return; }
+    if (this.shrine) { const area=this.encounter; advanceShrine(this,dt);if(area!==this.encounter)return; }
+    {const area=this.encounter;advanceSanctuary(this);if(area!==this.encounter)return;}
+    {const area=this.encounter;advanceCanopy(this,dt);if(area!==this.encounter)return;}
+    advanceHunt(this,dt);
+    this.camera.bossFocus=this.spiders.find(a=>a.kind==='vine-titan'&&a.hp>0&&Math.abs(a.x-this.player.x)<1400)||null;
+    updatePortal(this);
+    this.camera.update(dt, this.player, this.cameraTargets());
+    this.projectiles = this.projectiles.filter(a => a.life > 0 && a.x > -100 && a.x < this.world.width + 100 && a.y > -300 && a.y < this.world.height + 100);
     this.emitTimer += dt;
     if (this.emitTimer > .1) { this.emit(); this.emitTimer = 0; }
   }
@@ -614,16 +891,18 @@ export class ArenaGame {
     const previousY = actor.y;
     if (!actor.dashTime || actor.dashTime <= 0) {
       // A gentler apex joins the rising and falling arcs without a hard snap.
-      const gravity = !isPlayer ? 1850 : actor.vy > 80 ? 2160 : Math.abs(actor.vy) < 110 && actor.jumpHeld ? 1120 : 1720;
+      const gravity = !isPlayer ? (actor.motionGravity||1850) : actor.vy > 80 ? 2160 : Math.abs(actor.vy) < 110 && actor.jumpHeld ? 1120 : 1720;
       actor.vy = Math.min(1100, actor.vy + gravity * dt);
     }
-    actor.x = clamp(actor.x + actor.vx * dt, 22, WORLD_WIDTH - 22);
+    actor.x = clamp(actor.x + actor.vx * dt, 22, this.world.width - 22);
+    if (isPlayer && this.bridge) activateBridgeCombat(this, actor.x);
     actor.y += actor.vy * dt;
     actor.grounded = false;
     if (actor.vy >= 0) {
       for (const platform of [...this.platforms].sort((a, b) => a.y - b.y)) {
-        if (actor.drop > 0 && platform !== this.platforms[0]) continue;
-        if (actor.x > platform.x + 8 && actor.x < platform.x + platform.w - 8 && previousY <= platform.y + 3 && actor.y >= platform.y) {
+        if (actor.drop > 0 && !platform.solid && platform !== this.platforms[0]) continue;
+        const onSurface = platform.seamless ? actor.x >= platform.x && actor.x <= platform.x + platform.w : actor.x > platform.x + 8 && actor.x < platform.x + platform.w - 8;
+        if (onSurface && previousY <= platform.y + 3 && actor.y >= platform.y) {
           const impact = actor.vy;
           actor.y = platform.y; actor.vy = 0; actor.grounded = true; actor.jumps = 0;
           if (impact > 240) {
@@ -636,11 +915,26 @@ export class ArenaGame {
         }
       }
     }
-    if (actor.y > WORLD_HEIGHT + 140) {
+    if (actor.y > this.world.height + 140) {
+      if(['nightfang','hunt-wolf'].includes(actor.kind)){actor.hp=0;if(actor.kind==='nightfang')hurtNightfang(this,actor);else hurtHuntWolf(this,actor);recordDefeat(this,actor,'fall');return;}
+      if(actor.kind==='vine-titan'){actor.hp=0;hurtTitan(this,actor);recordDefeat(this,actor,'fall');return;}
+      if(actor.kind==='stone-golem'){actor.hp=0;hurtGolem(this,actor);recordDefeat(this,actor,'fall');return;}
+      if (['ember-spider','flame-sprite'].includes(actor.kind)) { actor.hp = 0; if(actor.kind==='flame-sprite')hurtFlame(this,actor);else hurtSpider(this, actor); recordDefeat(this, actor, 'fall'); return; }
+      if (isPlayer && (this.bridge||this.shrine||['sanctuary','golem-practice','canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter))) {
+        const health = Math.max(0, actor.hp - 12);
+        this.reset(); this.player.hp = health; this.player.invincible = 1.5;
+        this.fallRecovered = true;
+        this.options.onNotice?.((this.canopy?'CANOPY':this.shrine?'SHRINE':this.bridge?'BRIDGE':'SANCTUARY')+' CHECKPOINT · FALL −12');
+        if (health <= 0) this.finish('enemy'); else this.emit();
+        return;
+      }
       actor.x = isPlayer ? PLAYER_SPAWN.x : ENEMY_SPAWN.x; actor.y = 630; actor.vx = 0; actor.vy = 0; actor.jumps = 0;
       actor.hp = Math.max(0, actor.hp - 12); actor.invincible = 1.5;
       this.floaters.push({ x: actor.x, y: 510, text: 'FALL −12', color: isPlayer ? '#ff7383' : '#b4ff91', life: 1.2 });
-      if (actor.hp <= 0) this.finish(isPlayer ? 'enemy' : 'player');
+      if (actor.hp <= 0) {
+        if (isPlayer) this.finish('enemy');
+        else { recordDefeat(this, actor, 'fall'); clearGate(this, () => this.finish('player')); }
+      }
     }
     if (actor.hp > 0 && actor.guardBroken > 0) actor.action = 'guard-break';
     else if (actor.guarding) actor.action = 'guard';
@@ -743,8 +1037,18 @@ export class ArenaGame {
   emit() {
     const recentClash = this.lastClash && this.time - this.lastClash.time < 1.6 ? { ...this.lastClash } : null;
     const defense = { player: { guardBroken: this.player.guardBroken, evadeTime: this.player.evadeTime, parryFlash: this.player.parryFlash }, enemy: { guardBroken: this.enemy.guardBroken, evadeTime: this.enemy.evadeTime, parryFlash: this.enemy.parryFlash } };
-    const enemyMove = this.enemy.guarding ? 'guard' : this.enemy.evadeTime > 0 ? 'evade' : this.enemy.move;
-    const state = { clash: recentClash, clashes: { cancels: this.clashCounts.cancel, breakthroughs: this.clashCounts.breakthrough }, playerHealth: Math.ceil(this.player.hp), enemyHealth: Math.ceil(this.enemy.hp), energy: Math.floor(this.energy), overdriveActive: this.overdriveRemaining > 0, time: this.time, combo: this.combo, bestCombo: this.bestCombo, mode: this.mode, cooldowns: { ...this.cooldowns }, laser: this.laser ? { phase: this.laser.phase, elapsed: this.laser.elapsed, dir: this.laser.dir, hit: this.laser.hit } : null, playerStamina: this.player.stamina, enemyStamina: this.enemy.stamina, guardActive: this.player.guarding, enemyGuard: this.enemy.guarding, defense, camera: this.camera.getState(), world: { ...this.world }, positions: { player: { x: this.player.x, y: this.player.y }, enemy: { x: this.enemy.x, y: this.enemy.y } }, enemyMove };
+    const focus = this.enemyActors()[0];
+    const creatures = this.spiders.map(actor => ({ id: actor.id, kind: actor.kind, role: actor.role, hp: actor.hp, maxHp: actor.maxHp, x: actor.x, y: actor.y, state: actor.state }));
+    const enemyMove = this.encounter === 'duel' ? (this.enemy.guarding ? 'guard' : this.enemy.evadeTime > 0 ? 'evade' : this.enemy.move) : focus?.state || 'cleared';
+    const nest = this.nest ? { wave: this.nest.waveIndex + 1, totalWaves: NEST_WAVES.length, alive: this.enemyActors().length, pending: this.nest.pending.length, cleared: this.nest.cleared } : null;
+    const bridge = this.bridge ? { cleared: this.bridge.cleared, rewardCollected: this.progress.rewards.includes('skybridge-cache'), pending: this.bridge.pending.length, checkpoint: 'bridge-entrance', distance: Math.round(this.player.x), platforms: this.platforms.map(p => ({ x: p.x, y: p.y, w: p.w })) } : null;
+    const progress = { portalRunes: [...this.progress.portalRunes], clearedEncounters: [...this.progress.clearedEncounters], rewards: [...this.progress.rewards], checkpoint: this.progress.campaignCheckpoint??this.progress.checkpoint, runeCount: Math.min(3, this.progress.portalRunes.length) };
+    const enemyHealth = (this.bridge||this.shrine||['sanctuary','golem-practice','canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)) ? Math.min(100, this.enemyActors().reduce((sum, actor) => sum + actor.hp, 0) / Math.max(1, this.enemyActors().reduce((sum, actor) => sum + actor.maxHp, 0)) * 100) : this.encounter === 'duel' ? Math.ceil(this.enemy.hp) : this.enemyActors().reduce((sum, actor) => sum + actor.hp, 0) / (55 * (this.nest ? NEST_WAVES[this.nest.waveIndex].length : 1)) * 100;
+    const gate = this.gate ? { id: this.gate.id, remaining: remainingRequired(this.gate), pending: this.nest?.pending.length ?? this.gate.pending, wavesRemaining: this.nest ? NEST_WAVES.length - this.nest.waveIndex - 1 : this.gate.wavesRemaining } : null;
+    const statusEffects = { rooted: !!this.statuses.root, webbed: !!this.statuses.web, poisoned: !!this.statuses.poison };
+    const level = levelSummary(this);
+    const shrine = shrineSummary(this);
+    const state = { attempt:{runId:this.runId,replay:this.progress.replaySession===true,completed:this.mode==='completed',campaignCheckpoint:this.progress.campaignCheckpoint},hunt:huntSummary(this), canopy:canopySummary(this), sanctuary:sanctuarySummary(this), shrine, level, gate, statusEffects, encounter: this.encounter, nest, bridge, progress, creatures, clash: recentClash, clashes: { cancels: this.clashCounts.cancel, breakthroughs: this.clashCounts.breakthrough }, playerHealth: Math.ceil(this.player.hp), enemyHealth, energy: Math.floor(this.energy), overdriveActive: this.overdriveRemaining > 0, overdriveRemaining:this.overdriveRemaining,overdriveDuration:this.overdriveDuration,counterReady:this.counterCharge>0,finalXReserved:this.finalXCast?.reserve||0, time: this.time, combo: this.combo, bestCombo: this.bestCombo, mode: this.mode, cooldowns: { ...this.cooldowns }, laser: this.laser ? { phase: this.laser.phase, elapsed: this.laser.elapsed, dir: this.laser.dir, hit: this.laser.hit } : null, playerStamina: this.player.stamina, enemyStamina: this.enemy.stamina, guardActive: this.player.guarding, enemyGuard: this.enemy.guarding, defense, camera: this.camera.getState(), world: { ...this.world }, positions: { player: { x: this.player.x, y: this.player.y }, enemy: { x: focus?.x ?? this.player.x, y: focus?.y ?? this.player.y } }, enemyMove };
     this.options.onUpdate?.(state);
     window.__arenaDebug = { ...state, player: { x: this.player.x, y: this.player.y, vx: this.player.vx, vy: this.player.vy, jumps: this.player.jumps, grounded: this.player.grounded, action: this.player.action, poseTime: this.player.poseTime, guarding: this.player.guarding, guardTime: this.player.guardTime, guardBroken: this.player.guardBroken, stamina: this.player.stamina, evadeTime: this.player.evadeTime, parryFlash: this.player.parryFlash }, enemy: { x: this.enemy.x, y: this.enemy.y, action: this.enemy.action, guarding: this.enemy.guarding, guardTime: this.enemy.guardTime, guardBroken: this.enemy.guardBroken, stamina: this.enemy.stamina, evadeTime: this.enemy.evadeTime, parryFlash: this.enemy.parryFlash }, projectiles: this.projectiles.length, attacks: combatAttacks(this, true).map(attack => ({ type: attack.kind || attack.type || 'projectile', owner: attack.owner, strength: attack.strength, damage: attack.damage, x: attack.x, y: attack.y, radius: attack.radius, phase: attack.phase, life: attack.life, hit: !!attack.hit })), clashCounts: { ...this.clashCounts }, enemyHeavy: this.enemy.heavy, ghosts: this.effects.filter(fx => fx.type === 'ghost').length };
   }
@@ -773,6 +1077,13 @@ export class ArenaGame {
     this.camera.apply(c);
     if (this.shake > 0) c.translate(random(-this.shake, this.shake) / this.camera.zoom, random(-this.shake * .5, this.shake * .5) / this.camera.zoom);
     for (const platform of [...this.platforms].sort((a, b) => a.y - b.y)) this.drawPlatform(c, platform);
+    if (this.bridge) drawBridgeObjectives(c, this);
+    if (this.shrine) drawShrine(c,this);
+    if(['sanctuary','golem-practice'].includes(this.encounter))drawSanctuary(c,this);
+    if(['canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)&&!this.hunt)drawCanopyScenery(c,this);
+    if (this.nest) { c.fillStyle = '#d4e2ff'; c.font = '700 16px Arial'; c.textAlign = 'center'; c.fillText('EXPLORE SKYBRIDGE →', 2810, 490); c.font = '12px Arial'; c.fillText('RETURN TO UNFINISHED FIGHTS ANYTIME', 2810, 515); }
+    drawStatuses(c, this);
+    if(this.hunt)drawHuntWorld(c,this);
     // Floating atmospheric specks keep the arena alive between rounds.
     for (const a of this.ambient) {
       const y = (a.y - this.clock * a.speed % WORLD_HEIGHT + WORLD_HEIGHT) % WORLD_HEIGHT;
@@ -783,15 +1094,31 @@ export class ArenaGame {
     c.globalAlpha = 1;
     for (const fx of this.effects) if (fx.type === 'ghost') this.drawFighter(c, this.player, true, fx);
     this.drawFighter(c, this.player, true);
-    this.drawFighter(c, this.enemy, false);
+    if (this.encounter === 'duel') this.drawFighter(c, this.enemy, false);
+    else {
+      drawPendingSpawns(c, this.nest);
+      for (const actor of this.spiders) {
+        if(['nightfang','hunt-wolf'].includes(actor.kind))drawNightfang(c,this,actor);
+        else if(actor.kind==='leaf-spirit')drawLeaf(c,this.assets,actor);
+        else if(actor.kind==='vine-titan')drawTitan(c,this.assets,actor);
+        else if(actor.kind==='stone-golem')drawGolem(c,this.assets['stone-golem-boss-combat'],actor);
+        else if (actor.kind==='flame-sprite') drawFlame(c,this.assets['flame-sprite-enemy'],actor);
+        else if (actor.kind === 'vampire-bat') drawBat(c, this.assets['bat-zombie-sheet'], actor);
+        else drawSpider(c, this.assets['ember-spider'], actor);
+      }
+    }
     drawDefense(c, this.player, true, this.clock);
-    drawDefense(c, this.enemy, false, this.clock);
+    if (this.encounter === 'duel') drawDefense(c, this.enemy, false, this.clock);
     drawCombatSpecials(c, this);
     drawEnemySpecials(c, this);
     for (const shot of this.projectiles) this.drawProjectile(c, shot);
     this.drawLaser(c);
+    for(const a of this.attackVolumes)if(a.odEffect&&!a.cancelled&&a.life>0)drawOverdriveAttack(c,this.assets['crimson-overdrive-effects'],a);
+    drawFinalXWarning(c,this);
+    for(const a of this.attackVolumes)if(a.type==='nightfang-beam')drawHuntAttack(c,this.assets,a);
+    drawTitanHazards(c,this);
     for (const fx of this.effects) this.drawEffect(c, fx);
-    if (this.enemy.charge > 0 && this.mode === 'playing') {
+    if (this.encounter === 'duel' && this.enemy.charge > 0 && this.mode === 'playing') {
       const e = this.enemy, p = this.player;
       c.save(); c.globalAlpha = .2 + Math.sin(this.clock * 35) * .12; c.strokeStyle = '#aaff54'; c.lineWidth = 2; c.setLineDash([8, 12]);
       c.beginPath(); c.moveTo(e.x + e.dir * 38, e.y - 72); c.lineTo(p.x, p.y - 65); c.stroke(); c.restore();
@@ -832,6 +1159,21 @@ export class ArenaGame {
   }
 
   drawBackground(c) {
+    if(['canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)&&this.assets['whispering-canopy-background']){
+      const parallax=(this.camera.x/this.world.width-.5)*100;
+      c.drawImage(this.assets['whispering-canopy-background'],-450-parallax,0,2340,780);
+      c.fillStyle='#142c2844';c.fillRect(0,0,WIDTH,HEIGHT);return;
+    }
+    if ((this.bridge||this.shrine||['sanctuary','golem-practice','canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)) && this.assets['sky-ruins-background']) {
+      // Preserve the panorama's aspect ratio. Fade its baked foreground into
+      // mist so only the separately drawn islands read as playable surfaces.
+      const parallax = (this.camera.x / this.world.width - .5) * 65;
+      c.drawImage(this.assets['sky-ruins-background'], -450 - parallax, -85, 2340, 780);
+      const mist = c.createLinearGradient(0, 70, 0, HEIGHT);
+      mist.addColorStop(0, '#13294166'); mist.addColorStop(.45, '#1b3655dc'); mist.addColorStop(1, '#10233bfa');
+      c.fillStyle = mist; c.fillRect(0, 0, WIDTH, HEIGHT);
+      return;
+    }
     if (this.assets.arena) {
       const parallax = (this.camera.x / WORLD_WIDTH - .5) * 38;
       c.drawImage(this.assets.arena, -24 - parallax, -12, WIDTH + 48, HEIGHT + 24); return;
@@ -854,6 +1196,9 @@ export class ArenaGame {
   }
 
   drawPlatform(c, p) {
+    if(['canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)){drawCanopyPlatform(c,this.assets['whispering-canopy-terrain'],p);return;}
+    if ((this.bridge||this.shrine||['sanctuary','golem-practice','canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)) && drawSkyPlatform(c, this.assets['sky-ruins-platforms'], p)) return;
+    if (this.bridge||this.shrine||['sanctuary','golem-practice','canopy','titan-practice','canopy-practice','leaf-scout-practice','leaf-binder-practice','leaf-guard-practice','moonlit','nightfang-practice'].includes(this.encounter)) { c.fillStyle = '#685b86'; c.fillRect(p.x, p.y, p.w, 45); return; }
     const { x, y, w, depth: d, seed } = p;
     // Stable, uneven geometry gives every island a unique fractured silhouette.
     // These vertices are purely visual; the existing collision surface is y.
@@ -1016,6 +1361,12 @@ export class ArenaGame {
   }
 
   drawProjectile(c, a) {
+    if(drawHuntAttack(c,this.assets,a))return;
+    if(drawOverdriveAttack(c,this.assets['crimson-overdrive-effects'],a))return;
+    if(drawTitanProjectile(c,this.assets,a))return;
+    if(drawGolemProjectile(c,this.assets['stone-golem-effects'],a))return;
+    if(drawEmber(c,a))return;
+    if (drawStatusProjectile(c, a)) return;
     if (drawEnemyProjectile(c, a, this.clock) || drawAttackProjectile(c, a, this.clock)) return;
     const player = a.owner === 'player', color = player ? '#ff3655' : '#a3ff57';
     c.save(); c.translate(a.x, a.y);
@@ -1052,7 +1403,7 @@ export class ArenaGame {
       c.fillStyle = '#fff0f4'; c.beginPath(); c.arc(0, 0, 3 + charge * 8, 0, Math.PI * 2); c.fill();
       c.restore(); return;
     }
-    const length = beam.dir > 0 ? WORLD_WIDTH - beam.x + 40 : beam.x + 40;
+    const length = beam.dir > 0 ? this.world.width - beam.x + 40 : beam.x + 40;
     const half = (26 + Math.sin(this.clock * 80) * 2) * Math.max(.05, envelope);
     c.globalAlpha = Math.max(0, envelope);
     const halo = c.createLinearGradient(0, -half * 2.8, 0, half * 2.8);
@@ -1079,6 +1430,10 @@ export class ArenaGame {
   }
 
   drawEffect(c, fx) {
+    if(drawHuntAttack(c,this.assets,fx))return;
+    if(drawOverdriveAttack(c,this.assets['crimson-overdrive-effects'],fx))return;
+    if(drawTitanEffect(c,this.assets,fx))return;
+    if(drawGolemEffect(c,this.assets['stone-golem-effects'],fx))return;
     if (drawDefenseEffect(c, fx, this.clock) || drawClashEffect(c, fx, this.clock)) return;
     if (fx.type === 'ghost') return;
     const progress = 1 - fx.life / fx.max;

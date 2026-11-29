@@ -7,7 +7,9 @@
     "dev": "node scripts/serve.mjs",
     "start": "node scripts/serve.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node tests/engine.test.mjs && node tests/camera.test.mjs && node tests/input.test.mjs && node tests/overdrive.test.mjs"
+    "test": "node tests/engine.test.mjs && node tests/camera.test.mjs && node tests/input.test.mjs && node tests/overdrive.test.mjs && node tests/spider.test.mjs && node tests/bridge.test.mjs && node tests/status-encounters.test.mjs && node tests/exploration.test.mjs && node tests/bridge-regression.test.mjs && node tests/flame.test.mjs && node tests/shrine.test.mjs && node tests/golem.test.mjs && node tests/canopy.test.mjs && node tests/crimson.test.mjs && node tests/leaf.test.mjs && node tests/nightfang.test.mjs && node tests/nightfang-update.test.mjs && node tests/replay.test.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

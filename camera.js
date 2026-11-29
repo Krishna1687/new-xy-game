@@ -21,7 +21,7 @@ export class ArenaCamera {
   }
 
   fighterBounds(player, enemy, lookAhead = false) {
-    const fighters = [player, enemy];
+    const fighters = [player, ...(Array.isArray(enemy) ? enemy : [enemy])];
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const fighter of fighters) {
       const x = finite(fighter?.x, this.worldWidth / 2);
@@ -39,6 +39,13 @@ export class ArenaCamera {
   }
 
   targetFor(player, enemy) {
+    if(this.bossFocus){
+      const a=this.bossFocus,top=Math.min(player.y-210,a.y-(a.cameraHeight||600)),bottom=Math.max(player.y+55,a.y+55);
+      const left=Math.min(player.x-140,a.x-(a.cameraHalfWidth||260)),right=Math.max(player.x+140,a.x+(a.cameraHalfWidth||260));
+      const zoom=clamp(Math.min(a.cameraMaxZoom||.82,this.viewWidth/(right-left+320),(this.viewHeight-this.topInset-this.bottomInset)/(bottom-top+120)),a.cameraMinZoom||.55,a.cameraMaxZoom||.82);
+      return {zoom,x:(left+right)/2,y:(top+bottom)/2-28/zoom};
+    }
+    if (this.followPlayer) return { zoom: .95, x: player.x + (player.dir || 1) * 185, y: Math.min(this.followFloorY||520, player.y - 145) };
     const bounds = this.fighterBounds(player, enemy, true);
     const safeHeight = this.viewHeight - this.topInset - this.bottomInset;
     const zoom = clamp(Math.min(
@@ -79,6 +86,20 @@ export class ArenaCamera {
   }
 
   constrain(player, enemy) {
+    if (this.followPlayer) {
+      const bounds = { left: 0, right: this.worldWidth };
+      const requiredZoom = this.viewWidth / (bounds.right - bounds.left);
+      this.zoom = clamp(this.zoom, Math.max(this.allowBossZoom?.55:.8, requiredZoom), Math.max(1, requiredZoom));
+      const halfWidth = this.viewWidth / (2 * this.zoom), halfHeight = this.viewHeight / (2 * this.zoom);
+      this.x = clamp(this.x, bounds.left + halfWidth, bounds.right - halfWidth);
+      this.y = clamp(this.y, halfHeight, this.worldHeight - halfHeight);
+      if(this.bossFocus?.cameraHeight){
+        const boss=this.bossFocus,top=Math.min(player.y-180,boss.y-boss.cameraHeight),bottom=Math.max(player.y+35,boss.y+25);
+        const low=bottom-(this.viewHeight/2-this.bottomInset)/this.zoom,high=top+(this.viewHeight/2-this.topInset)/this.zoom;
+        if(low<=high)this.y=clamp(this.y,low,high);
+      }
+      return;
+    }
     const bounds = this.fighterBounds(player, enemy);
     const safeHeight = this.viewHeight - this.topInset - this.bottomInset;
     // Smoothness must never strand either fighter offscreen after a fast dash
@@ -98,6 +119,7 @@ export class ArenaCamera {
     const safeTop = bounds.bottom - (this.viewHeight / 2 - this.bottomInset) / this.zoom;
     const safeBottom = bounds.top + (this.viewHeight / 2 - this.topInset) / this.zoom;
     this.y = safeTop <= safeBottom ? clamp(this.y, safeTop, safeBottom) : (safeTop + safeBottom) / 2;
+
   }
 
   apply(context) {

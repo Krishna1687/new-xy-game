@@ -107,3 +107,24 @@
   .touch-controls button { min-height: 38px; touch-action: none; }
   .battle-active main { padding-bottom: 230px; }
 }
+
+.encounter-picker { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+.encounter-picker button { border: 1px solid #3a4352; background: #151b26; padding: 11px 16px; font-size: 11px; }
+.encounter-picker button[aria-pressed="true"] { border-color: #f17f36; color: #ffd0a5; background: #332219; }
+.creature-encounter .enemy-guard-hud { display: none; }
+.creature-encounter .enemy-fill { background: #ef8b35; }
+
+.portal-progress { align-self: center; color: #ffc48a; padding: 8px; font-size: 12px; }
+.nest-cleared { align-self: center; color: #bded94; font-size: 11px; }
+.encounter-status { padding: 10px 14px; background: #241b18; color: #f7c796; font-size: 11px; letter-spacing: .3px; }
+.creature-marker { background: #ff9d45; }
+.encounter-picker { flex-wrap: wrap; }
+.encounter-picker button:disabled { opacity: .4; cursor: default; }
+.map-platform { position: absolute; height: 2px; background: #d9bdff99; }
+.bridge-help { color: #c4bad8; font-size: 13px; line-height: 1.6; }
+#continue-bridge { margin: 10px auto; }
+
+.status-effects { position:absolute; top:26%; left:50%; transform:translateX(-50%); color:#d5f7b3; background:#122333dc; border-radius:4px; padding:4px 10px; font-size:12px; font-weight:700; pointer-events:none; }
+.status-effects:empty { display:none; }
+
+.creature-marker.last-enemy { width:7px; height:9px; background:#ffe69c; box-shadow:0 0 9px #ffe69c; z-index:3; }
